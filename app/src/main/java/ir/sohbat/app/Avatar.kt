@@ -98,7 +98,7 @@ object AvatarDecodeMath {
         if (width <= 0 || height <= 0 || maxLongSide <= 0) return 1
         var sample = 1
         val longest = max(width, height)
-        while (longest / (sample * 2) > maxLongSide) sample *= 2
+        while (longest / (sample * 2) >= maxLongSide) sample *= 2
         return sample
     }
 
