@@ -15,15 +15,87 @@ class CoreTest {
         assertEquals("", Prefs.DEFAULT_SERVER)
         assertEquals("", Prefs.normalizeServer("  "))
     }
-    @Test fun audioProfileWeakNetwork() {
+    @Test fun audioProfileDefaultsSensitiveAndClean() {
+        // Default: noise cancellation on, sensitivity high. DTX off so a
+        // quiet word onset is not clipped, RED on for weak networks.
         val pub = AudioProfile.publish()
-        assertTrue(pub.dtx)
+        assertTrue(!pub.dtx)
         assertTrue(pub.red)
         assertEquals(48_000, pub.audioBitrate)
         val cap = AudioProfile.capture()
         assertTrue(cap.echoCancellation)
         assertTrue(cap.noiseSuppression)
         assertTrue(cap.autoGainControl)
+        assertTrue(cap.highPassFilter)
+        assertTrue(cap.typingNoiseDetection)
+    }
+    @Test fun audioProfileNoiseOffIsRawButEchoSafe() {
+        val settings = MicSettings(noiseCancellation = false, sensitivity = MicSensitivity.HIGH)
+        val cap = AudioProfile.capture(settings)
+        assertTrue(!cap.noiseSuppression)
+        assertTrue(!cap.highPassFilter)
+        assertTrue(!cap.typingNoiseDetection)
+        // Echo cancellation stays: speakerphone echo is worse than noise.
+        assertTrue(cap.echoCancellation)
+        assertTrue(cap.autoGainControl)
+    }
+    @Test fun audioProfileSensitivityMapping() {
+        val medium = MicSettings(sensitivity = MicSensitivity.MEDIUM)
+        assertTrue(AudioProfile.publish(medium).dtx)
+        assertTrue(AudioProfile.capture(medium).autoGainControl)
+        val low = MicSettings(sensitivity = MicSensitivity.LOW)
+        assertTrue(AudioProfile.publish(low).dtx)
+        assertTrue(!AudioProfile.capture(low).autoGainControl)
+        assertEquals(MicSensitivity.HIGH, MicSensitivity.fromName(null))
+        assertEquals(MicSensitivity.HIGH, MicSensitivity.fromName("bogus"))
+        assertEquals(MicSensitivity.LOW, MicSensitivity.fromName("LOW"))
+        assertTrue(MicSettings().noiseCancellation)
+        assertEquals(MicSensitivity.HIGH, MicSettings().sensitivity)
+    }
+    @Test fun voiceLevelFromRms() {
+        assertEquals(0f, VoiceLevelMath.levelFromRms(0.0), 0.001f)
+        assertEquals(0f, VoiceLevelMath.levelFromRms(Double.NaN), 0.001f)
+        // Room noise around -60 dBFS stays silent on the meter.
+        assertEquals(0f, VoiceLevelMath.levelFromRms(0.001), 0.001f)
+        // Quiet speech around -40 dBFS is clearly visible.
+        val quiet = VoiceLevelMath.levelFromRms(0.01)
+        assertTrue(quiet in 0.3f..0.4f)
+        assertTrue(VoiceLevelMath.isSpeaking(quiet))
+        // Loud speech saturates, never above 1.
+        assertEquals(1f, VoiceLevelMath.levelFromRms(0.5), 0.001f)
+        assertEquals(1f, VoiceLevelMath.levelFromRms(2.0), 0.001f)
+        assertTrue(!VoiceLevelMath.isSpeaking(0.05f))
+    }
+    @Test fun voiceLevelRmsAndSmoothing() {
+        assertEquals(0.0, VoiceLevelMath.rmsOf(ShortArray(0)), 0.0001)
+        assertEquals(0.0, VoiceLevelMath.rmsOf(shortArrayOf(0, 0, 0)), 0.0001)
+        val half = VoiceLevelMath.rmsOf(shortArrayOf(16384, -16384))
+        assertEquals(0.5, half, 0.001)
+        // Fast attack: one step from silence covers most of the target.
+        assertTrue(VoiceLevelMath.smooth(0f, 1f) > 0.6f)
+        // Slower release: one step down keeps most of the level.
+        assertTrue(VoiceLevelMath.smooth(1f, 0f) > 0.7f)
+        assertEquals(0f, VoiceLevelMath.smooth(Float.NaN, Float.NaN), 0.001f)
+        assertEquals(0.5f, VoiceLevelMath.quantize(0.51f), 0.001f)
+        assertEquals(1f, VoiceLevelMath.quantize(2f), 0.001f)
+        assertEquals(0f, VoiceLevelMath.quantize(-1f), 0.001f)
+    }
+    @Test fun avatarDecodeMath() {
+        assertEquals(1, AvatarDecodeMath.sampleSize(800, 600, 2048))
+        assertEquals(1, AvatarDecodeMath.sampleSize(2048, 100, 2048))
+        assertEquals(2, AvatarDecodeMath.sampleSize(4096, 3000, 2048))
+        assertEquals(4, AvatarDecodeMath.sampleSize(12000, 9000, 2048))
+        assertEquals(1, AvatarDecodeMath.sampleSize(0, 0, 2048))
+        assertEquals(1, AvatarDecodeMath.sampleSize(-5, 100, 2048))
+        assertEquals(2048 to 1024, AvatarDecodeMath.targetSize(4000, 2000, 2048))
+        assertEquals(1024 to 2048, AvatarDecodeMath.targetSize(2000, 4000, 2048))
+        // Panorama keeps aspect and never collapses a side to zero.
+        val pano = AvatarDecodeMath.targetSize(12000, 800, 2048)
+        assertEquals(2048, pano.first)
+        assertTrue(pano.second in 130..145)
+        // No upscale for small photos.
+        assertEquals(320 to 240, AvatarDecodeMath.targetSize(320, 240, 2048))
+        assertEquals(2048 to 2048, AvatarDecodeMath.targetSize(2048, 2048, 2048))
     }
     @Test fun callStateStartsIdle() {
         assertEquals(CallState.IDLE, CallUiState().state)

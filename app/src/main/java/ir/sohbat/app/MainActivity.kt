@@ -22,6 +22,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -31,11 +32,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -57,6 +54,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -112,6 +110,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -255,16 +254,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
+            // Built once: recreating the colour scheme and typography on
+            // every root recomposition was pure waste on the login screen.
+            val colorScheme = remember {
+                darkColorScheme(
                     primary = Saffron, onPrimary = OnSaffron,
                     background = Charcoal, onBackground = Bone,
                     surface = SurfaceC, onSurface = Bone,
                     surfaceVariant = SurfaceHigh, onSurfaceVariant = Muted,
                     outline = StrokeC, error = Danger,
-                ),
-                typography = sohbatTypography(),
-            ) {
+                )
+            }
+            val typography = remember { sohbatTypography() }
+            MaterialTheme(colorScheme = colorScheme, typography = typography) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     // Surface sets the default content colour to bone. Without
                     // it, text outside cards fell back to black on charcoal.
@@ -427,15 +429,13 @@ fun PulseBars(
     active: Boolean, level: Float, modifier: Modifier = Modifier, big: Boolean = false,
     connecting: Boolean = false,
 ) {
-    val reduced = rememberReducedMotion()
     val heights = listOf(12, 26, 40, 20, 31)
     val unit = if (big) 1.5f else 1f
-    // One smoothed level drives all bars directly. Per-bar spring animations
-    // and a connecting wave loop were a measurable frame cost, so they are
-    // gone; the bars still follow the real voice level.
-    val smoothLevel by animateFloatAsState(
-        level.coerceIn(0f, 1f), tween(if (reduced) 0 else 80), label = "smoothLevel"
-    )
+    // The level arriving here is already smoothed at the source (fast
+    // attack, slower release in VoiceLevelMath). Animating it again in
+    // Compose only added delay and a per-frame animation object, so the
+    // bars now follow the real voice level in the same frame.
+    val smoothLevel = level.coerceIn(0f, 1f)
     val barColor = if (active || connecting) Saffron else Muted.copy(alpha = 0.55f)
     Row(modifier.semantics {
             contentDescription = when {
@@ -485,25 +485,46 @@ private fun SohBatField(
     icon: ImageVector, ltr: Boolean = false, password: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Text,
 ) {
-    val content: @Composable () -> Unit = {
-        OutlinedTextField(
-            value = value, onValueChange = onChange, singleLine = true,
-            label = { Text(label) },
-            leadingIcon = { Icon(icon, contentDescription = null, tint = Muted) },
-            visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Saffron, unfocusedBorderColor = StrokeC,
-                focusedLabelColor = Saffron, unfocusedLabelColor = Muted,
-                focusedContainerColor = SurfaceHigh, unfocusedContainerColor = SurfaceC,
-                cursorColor = Saffron,
-            ),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+    // Latin values (server, username, codes) stay LTR inside the RTL screen.
+    // No content lambda is allocated per recomposition any more.
+    if (ltr) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            SohBatFieldContent(value, onChange, label, icon, password, keyboard)
+        }
+    } else {
+        SohBatFieldContent(value, onChange, label, icon, password, keyboard)
+    }
+}
+
+@Composable
+private fun SohBatFieldContent(
+    value: String, onChange: (String) -> Unit, label: String,
+    icon: ImageVector, password: Boolean, keyboard: KeyboardType,
+) {
+    val colors = remember {
+        // Colours are constant; rebuilding them per keystroke was waste.
+        OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Saffron, unfocusedBorderColor = StrokeC,
+            focusedLabelColor = Saffron, unfocusedLabelColor = Muted,
+            focusedContainerColor = SurfaceHigh, unfocusedContainerColor = SurfaceC,
+            cursorColor = Saffron,
         )
     }
-    // Latin values (server, username, codes) stay LTR inside the RTL screen.
-    if (ltr) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { content() } else content()
+    val transformation = remember(password) {
+        if (password) PasswordVisualTransformation()
+        else androidx.compose.ui.text.input.VisualTransformation.None
+    }
+    val options = remember(keyboard) { KeyboardOptions(keyboardType = keyboard) }
+    OutlinedTextField(
+        value = value, onValueChange = onChange, singleLine = true,
+        label = { Text(label) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = Muted) },
+        visualTransformation = transformation,
+        keyboardOptions = options,
+        shape = RoundedCornerShape(16.dp),
+        colors = colors,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+    )
 }
 
 @Composable
@@ -517,15 +538,11 @@ private fun PrimaryButton(text: String, enabled: Boolean = true, busy: Boolean =
             disabledContainerColor = SurfaceHigh, disabledContentColor = Muted),
         modifier = Modifier.fillMaxWidth().height(56.dp).then(pressModifier),
     ) {
-        AnimatedVisibility(
-            visible = busy,
-            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.6f),
-            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.6f),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(color = OnSaffron, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-                Spacer(Modifier.width(10.dp))
-            }
+        // Instant spinner: an AnimatedVisibility here re-laid-out the
+        // button on every busy change and read as login lag.
+        if (busy) {
+            CircularProgressIndicator(color = OnSaffron, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+            Spacer(Modifier.width(10.dp))
         }
         // Plain text swap: AnimatedContent overlapped old and new labels
         // during the login/register switch and read as lag.
@@ -751,147 +768,150 @@ private fun AvatarCropDialog(
 }
 
 @Composable
+private fun AuthHeader() {
+    BrandMark()
+    Spacer(Modifier.height(16.dp))
+    Text("صدای جمع‌تان، بدون دردسر.", style = MaterialTheme.typography.displaySmall)
+    Spacer(Modifier.height(8.dp))
+    Text("وارد سرور صحبت شو، کانال صدا را انتخاب کن و با رفیق‌ها حرف بزن. تماس وقتی از اپ بیرون می‌روی هم برقرار می‌ماند.",
+        color = Muted, style = MaterialTheme.typography.bodyLarge)
+    Spacer(Modifier.height(26.dp))
+}
+
+@Composable
+private fun AuthSegment(register: Boolean, onSelect: (Boolean) -> Unit) {
+    // Instant colour swap: animating segment colours recomposed both
+    // labels every frame and made the switch feel heavy.
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Charcoal).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(false to "ورود", true to "ساخت حساب").forEach { (value, label) ->
+            val selected = register == value
+            Box(
+                Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(11.dp))
+                    .background(if (selected) Saffron else Color.Transparent)
+                    .clickable { onSelect(value) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label, color = if (selected) OnSaffron else Muted,
+                    style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentServersList(
+    servers: List<String>,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    Spacer(Modifier.height(10.dp))
+    Text("سرورهای اخیر", color = Muted, style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(6.dp))
+    servers.forEach { recent ->
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp)).background(Charcoal)
+                .border(1.dp, StrokeC, RoundedCornerShape(12.dp))
+                .clickable { onSelect(recent) }
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(recent, color = Bone, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+            }
+            IconButton(onClick = { onDelete(recent) }, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = "حذف سرور اخیر", tint = Muted)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
 private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
     val scope = rememberCoroutineScope()
     var register by remember { mutableStateOf(false) }
-    var server by remember { mutableStateOf(prefs.server) }
-    var username by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    // Explicit state holders with remembered callbacks: typing in one
+    // field now recomposes only that field, not the whole form. Inline
+    // lambdas made every field look changed on every keystroke.
+    val serverState = remember { mutableStateOf(prefs.server) }
+    val usernameState = remember { mutableStateOf("") }
+    val displayNameState = remember { mutableStateOf("") }
+    val passwordState = remember { mutableStateOf("") }
+    val recentState = remember { mutableStateOf(prefs.recentServers) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var recentServers by remember { mutableStateOf(prefs.recentServers) }
+    val onServer = remember { { v: String -> serverState.value = v } }
+    val onUsername = remember { { v: String -> usernameState.value = v } }
+    val onDisplayName = remember { { v: String -> displayNameState.value = v } }
+    val onPassword = remember { { v: String -> passwordState.value = v } }
+    val onRecentSelect = remember { { v: String -> serverState.value = v } }
+    val onRecentDelete = remember(prefs) {
+        { v: String -> prefs.forgetServer(v); recentState.value = prefs.recentServers }
+    }
 
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding()
             .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 26.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        EnterAnimation(0) { BrandMark() }
-        Spacer(Modifier.height(16.dp))
-        EnterAnimation(1) {
-            Column {
-                Text("صدای جمع‌تان، بدون دردسر.", style = MaterialTheme.typography.displaySmall)
-                Spacer(Modifier.height(8.dp))
-                Text("وارد سرور صحبت شو، کانال صدا را انتخاب کن و با رفیق‌ها حرف بزن. تماس وقتی از اپ بیرون می‌روی هم برقرار می‌ماند.",
-                    color = Muted, style = MaterialTheme.typography.bodyLarge)
-            }
-        }
-        Spacer(Modifier.height(26.dp))
-
-        EnterAnimation(2) {
+        // No entrance animations on the login screen: three staggered
+        // fades nested inside the screen fade were the visible lag.
+        AuthHeader()
         Card(
             colors = CardDefaults.cardColors(containerColor = SurfaceC),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth().border(1.dp, StrokeC, RoundedCornerShape(24.dp))
         ) {
             Column(Modifier.padding(20.dp)) {
-                // Segmented login/register switch: one clear choice, 48dp targets.
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Charcoal).padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(false to "ورود", true to "ساخت حساب").forEach { (value, label) ->
-                        val selected = register == value
-                        val segmentColor by animateColorAsState(
-                            if (selected) Saffron else Color.Transparent, tween(160), label = "segment"
-                        )
-                        Box(
-                            Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(11.dp))
-                                .background(segmentColor)
-                                .clickable { register = value; error = null },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(label, color = if (selected) OnSaffron else Muted,
-                                style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
+                AuthSegment(register) { register = it; error = null }
                 Spacer(Modifier.height(18.dp))
-                SohBatField(server, { server = it }, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
-                if (recentServers.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("سرورهای اخیر", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
-                    recentServers.forEach { recent ->
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(Charcoal)
-                                .border(1.dp, StrokeC, RoundedCornerShape(12.dp))
-                                .clickable { server = recent }
-                                .padding(start = 12.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(recent, color = Bone, style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f))
-                            }
-                            IconButton(
-                                onClick = {
-                                    prefs.forgetServer(recent)
-                                    recentServers = prefs.recentServers
-                                },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "حذف سرور اخیر", tint = Muted)
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                    }
+                SohBatField(serverState.value, onServer, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
+                if (recentState.value.isNotEmpty()) {
+                    RecentServersList(recentState.value, onRecentSelect, onRecentDelete)
                 }
                 Spacer(Modifier.height(12.dp))
-                // Fixed-slot height tween plus fade. expandVertically made
-                // the whole form re-layout with overlapping fields.
-                val nameSlot by androidx.compose.animation.core.animateDpAsState(
-                    if (register) 72.dp else 0.dp, tween(180, easing = FastOutSlowInEasing),
-                    label = "nameSlot",
-                )
-                val nameAlpha by animateFloatAsState(
-                    if (register) 1f else 0f, tween(140), label = "nameAlpha",
-                )
-                Box(Modifier.fillMaxWidth().height(nameSlot).clip(RoundedCornerShape(16.dp))) {
-                    if (nameSlot > 0.dp) {
-                        Column(Modifier.graphicsLayer { alpha = nameAlpha }) {
-                            SohBatField(displayName, { displayName = it }, "نام نمایشی", Icons.Filled.Person)
-                            Spacer(Modifier.height(12.dp))
-                        }
-                    }
+                // Instant field swap, no height animation: the 180 ms
+                // height tween re-laid-out the whole card every frame and
+                // fields overlapped mid-animation. The form now changes
+                // height in one frame, with no jump afterwards.
+                if (register) {
+                    SohBatField(displayNameState.value, onDisplayName, "نام نمایشی", Icons.Filled.Person)
+                    Spacer(Modifier.height(12.dp))
                 }
-                SohBatField(username, { username = it }, "نام کاربری", Icons.Filled.Person, ltr = true)
+                SohBatField(usernameState.value, onUsername, "نام کاربری", Icons.Filled.Person, ltr = true)
                 Spacer(Modifier.height(12.dp))
-                SohBatField(password, { password = it }, "رمز عبور", Icons.Filled.Settings,
+                SohBatField(passwordState.value, onPassword, "رمز عبور", Icons.Filled.Settings,
                     password = true, keyboard = KeyboardType.Password)
-                AnimatedVisibility(
-                    visible = error != null,
-                    enter = fadeIn(tween(160)),
-                    exit = fadeOut(tween(120)),
-                ) {
-                    Column {
-                        Spacer(Modifier.height(14.dp))
-                        error?.let { ErrorNote(it) }
-                    }
+                error?.let {
+                    Spacer(Modifier.height(14.dp))
+                    ErrorNote(it)
                 }
                 Spacer(Modifier.height(20.dp))
                 PrimaryButton(
                     text = if (register) "ساخت حساب و ورود" else "ورود به صحبت",
                     busy = busy,
-                    enabled = server.isNotBlank() && username.isNotBlank() && password.isNotBlank() && (!register || displayName.isNotBlank()),
+                    enabled = serverState.value.isNotBlank() && usernameState.value.isNotBlank() && passwordState.value.isNotBlank() && (!register || displayNameState.value.isNotBlank()),
                 ) {
-                    busy = true; error = null; prefs.server = server; server = prefs.server
+                    busy = true; error = null; prefs.server = serverState.value; serverState.value = prefs.server
                     scope.launch {
                         runCatching {
-                            if (register) api.register(username.trim(), displayName.trim(), password)
-                            else api.login(username.trim(), password)
+                            if (register) api.register(usernameState.value.trim(), displayNameState.value.trim(), passwordState.value)
+                            else api.login(usernameState.value.trim(), passwordState.value)
                         }.onSuccess { user ->
-                            prefs.rememberServer(server)
+                            prefs.rememberServer(serverState.value)
                             onDone(user)
                         }.onFailure { error = it.message }
                         busy = false
                     }
                 }
             }
-        }
         }
         Spacer(Modifier.height(16.dp))
         Text("اولین حساب روی هر سرور، ادمین آن سرور می‌شود.",
@@ -947,10 +967,9 @@ private fun Avatar(
         if (userId != null) photo = AvatarStore.load(userId, refreshKey) ?: photo
     }
     val reduced = rememberReducedMotion()
-    val ringLevel by animateFloatAsState(
-        if (speaking) level.coerceIn(0f, 1f) else 0f,
-        tween(if (reduced) 0 else 80), label = "ringLevel",
-    )
+    // Level is smoothed at the source; no second tween here, so the ring
+    // starts in the same frame as the voice.
+    val ringLevel = if (speaking) level.coerceIn(0f, 1f) else 0f
     Box(Modifier.size((size + 8).dp), contentAlignment = Alignment.Center) {
         if (speaking || ringLevel > 0.01f) {
             Box(
@@ -991,15 +1010,14 @@ private fun Avatar(
  *  colour alone and never an invented number. */
 @Composable
 private fun QualityBadge(quality: String, compact: Boolean = false) {
-    val reduced = rememberReducedMotion()
-    val target = when (quality) {
+    val color = when (quality) {
         "عالی", "خوب" -> Teal
         "ضعیف" -> Saffron
         "قطع" -> Danger
         else -> Muted
     }
-    val color by animateColorAsState(target, tween(if (reduced) 0 else 350), label = "qualityColor")
-    // No endless pulse loop: colour plus the Persian word carry the state.
+    // Instant colour: colour plus the Persian word carry the state, and
+    // a 350 ms colour animation per participant row cost frames.
     Row(
         Modifier.clip(RoundedCornerShape(999.dp))
             .background(color.copy(alpha = 0.13f))
@@ -1018,19 +1036,23 @@ private fun QualityBadge(quality: String, compact: Boolean = false) {
  *  avatar alone, not the home screen. */
 @Composable
 private fun LocalVoiceAvatar(user: User, call: CallUiState) {
-    val levels by CallManager.levels.collectAsStateWithLifecycle()
+    val levelsState = CallManager.levels.collectAsStateWithLifecycle()
+    val localLevel by remember { derivedStateOf { levelsState.value.localLevel } }
+    val localSpeaking by remember { derivedStateOf { levelsState.value.localSpeaking } }
     Avatar(
         user.displayName,
-        speaking = call.state == CallState.CONNECTED && levels.localSpeaking,
-        size = 54, level = levels.localLevel,
+        speaking = call.state == CallState.CONNECTED && localSpeaking,
+        size = 54, level = localLevel,
         userId = if (user.hasAvatar) user.id else null, refreshKey = user.avatarVersion,
     )
 }
 
 @Composable
 private fun LocalVoiceBars() {
-    val levels by CallManager.levels.collectAsStateWithLifecycle()
-    PulseBars(active = levels.localSpeaking, level = levels.localLevel)
+    val levelsState = CallManager.levels.collectAsStateWithLifecycle()
+    val localLevel by remember { derivedStateOf { levelsState.value.localLevel } }
+    val localSpeaking by remember { derivedStateOf { levelsState.value.localSpeaking } }
+    PulseBars(active = localSpeaking, level = localLevel)
 }
 
 @Composable
@@ -1043,7 +1065,13 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
     val call by CallManager.ui.collectAsStateWithLifecycle()
     var communities by remember { mutableStateOf<List<Community>>(emptyList()) }
     var selected by remember { mutableStateOf<Community?>(null) }
-    var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    // Channels are cached per community. One shared list meant opening a
+    // community first showed the previous community's channels, then
+    // swapped them when the fetch landed: the card changed height twice
+    // and the next card jumped over it. Keyed by id, a late fetch can
+    // also never pollute another community on rapid taps.
+    var channelsByCommunity by remember { mutableStateOf<Map<String, List<Channel>>>(emptyMap()) }
+    var autoSelected by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(true) }
@@ -1051,20 +1079,34 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
     var input by remember { mutableStateOf("") }
     var inviteCode by remember { mutableStateOf<String?>(null) }
 
+    fun loadChannels(communityId: String) {
+        scope.launch {
+            val list = runCatching { api.channels(communityId) }.getOrNull() ?: return@launch
+            channelsByCommunity = channelsByCommunity + (communityId to list)
+        }
+    }
     fun refresh() {
         refreshing = true
         scope.launch {
             runCatching { api.communities() }.onSuccess { list ->
                 communities = list
-                if (selected == null) selected = list.firstOrNull()
-                selected?.let { sel -> channels = runCatching { api.channels(sel.id) }.getOrDefault(emptyList()) }
+                // Auto-open only the first time; afterwards a closed
+                // community stays closed until the user taps it.
+                if (!autoSelected) {
+                    autoSelected = true
+                    if (selected == null) selected = list.firstOrNull()
+                }
+                // Preload every community's channels so expanding a card
+                // never waits on the network mid-animation.
+                list.forEach { loadChannels(it.id) }
             }.onFailure { error = it.message }
             refreshing = false
         }
     }
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(selected?.id) {
-        selected?.let { sel -> channels = runCatching { api.channels(sel.id) }.getOrDefault(emptyList()) }
+        val id = selected?.id ?: return@LaunchedEffect
+        if (id !in channelsByCommunity) loadChannels(id)
     }
 
     LazyColumn(
@@ -1172,21 +1214,32 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                     else "کد دعوت را از ادمین بگیر و با دکمه عضویت با کد وارد شو.")
             }
         }
-        itemsIndexed(communities, key = { _, c -> c.id }) { index, c ->
+        itemsIndexed(communities, key = { _, c -> c.id }) { _, c ->
             val active = c.id == selected?.id
-            EnterAnimation(index + 2) {
-            val cardColor by animateColorAsState(
-                if (active) SurfaceHigh else SurfaceC, tween(300), label = "communityCard"
-            )
-            val cardBorder by animateColorAsState(
-                if (active) Saffron.copy(alpha = 0.65f) else StrokeC, tween(300), label = "communityBorder"
-            )
+            val channels = channelsByCommunity[c.id]
+            val reducedMotion = rememberReducedMotion()
+            // Exactly one animation for open/close: animateContentSize.
+            // The old stack (instant height change + 300 ms colour tweens
+            // + staggered entrance fade + async channel swap) made the
+            // card move in two pieces and overlap the next card. With a
+            // single size animation the LazyColumn re-measures this item
+            // every frame, so the next card tracks it exactly with no
+            // overlap, and rapid taps simply retarget the same tween.
+            // No animateItem placement animation: that would move the
+            // next card on a different curve and reintroduce overlap.
             Card(
-                colors = CardDefaults.cardColors(containerColor = cardColor),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (active) SurfaceHigh else SurfaceC),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.fillMaxWidth()
-                    .border(1.dp, cardBorder, RoundedCornerShape(22.dp))
-                    .clickable { selected = c }
+                    .animateContentSize(
+                        tween(if (reducedMotion) 0 else 220, easing = FastOutSlowInEasing))
+                    .border(
+                        1.dp,
+                        if (active) Saffron.copy(alpha = 0.65f) else StrokeC,
+                        RoundedCornerShape(22.dp))
+                    .clickable { selected = if (active) null else c }
             ) {
                 Column(Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1206,10 +1259,12 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                     }
                     if (active) {
                         Spacer(Modifier.height(16.dp))
-                        if (channels.isEmpty()) {
+                        if (channels == null) {
+                            Text("در حال گرفتن کانال‌ها", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                        } else if (channels.isEmpty()) {
                             Text("کانالی نیست.", color = Muted, style = MaterialTheme.typography.bodyMedium)
                         }
-                        channels.forEach { ch ->
+                        channels.orEmpty().forEach { ch ->
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 4.dp)
                                     .clip(RoundedCornerShape(16.dp)).background(Charcoal)
@@ -1241,7 +1296,8 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                                                     val token = api.voiceToken(ch.id)
                                                     CallManager.join(
                                                         context, ch, token,
-                                                        startMuted = prefs.pushToTalk || prefs.joinMuted)
+                                                        startMuted = prefs.pushToTalk || prefs.joinMuted,
+                                                        micSettings = prefs.micSettings)
                                                     feedback(ToneGenerator.TONE_PROP_ACK)
                                                 }.onFailure { error = it.message ?: "اتصال برقرار نشد." }
                                                 busy = false
@@ -1277,7 +1333,6 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                         }
                     }
                 }
-            }
             }
         }
     }
@@ -1356,17 +1411,137 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
 }
 
 @Composable
-private fun CallPanel(prefs: Prefs, call: CallUiState) {
-    val feedback = rememberFeedback(prefs)
-    val levels by CallManager.levels.collectAsStateWithLifecycle()
+private fun CallTimerText(startedAtMillis: Long, state: CallState) {
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(call.startedAtMillis, call.state) {
-        while (call.startedAtMillis > 0L &&
-            (call.state == CallState.CONNECTED || call.state == CallState.RECONNECTING)) {
+    LaunchedEffect(startedAtMillis, state) {
+        while (startedAtMillis > 0L &&
+            (state == CallState.CONNECTED || state == CallState.RECONNECTING)) {
             nowMillis = System.currentTimeMillis()
             delay(1000)
         }
     }
+    if (startedAtMillis > 0L) {
+        Text(
+            "، مدت تماس ${formatCallDuration(nowMillis - startedAtMillis)}",
+            color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+        )
+    }
+}
+
+/** Header wave: collects levels itself so a voice tick recomposes only
+ *  these bars, never the whole call panel. */
+@Composable
+private fun CallHeaderBars(connected: Boolean, connecting: Boolean) {
+    val levelsState = CallManager.levels.collectAsStateWithLifecycle()
+    val loudest by remember {
+        derivedStateOf { levelsState.value.levels.values.maxOrNull() ?: 0f }
+    }
+    PulseBars(active = connected, level = loudest, connecting = connecting)
+}
+
+/** One participant row. Level and speaking are derived per identity, so
+ *  only the row whose voice actually changed recomposes. The wave slot
+ *  has a fixed width: showing/hiding it used to shift the quality badge
+ *  sideways on every syllable. */
+@Composable
+private fun ParticipantRow(p: ParticipantUi) {
+    val levelsState = CallManager.levels.collectAsStateWithLifecycle()
+    val level by remember(p.identity) {
+        derivedStateOf { levelsState.value.levels[p.identity] ?: 0f }
+    }
+    val speaking by remember(p.identity) {
+        derivedStateOf { p.identity in levelsState.value.speaking }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (speaking) Saffron.copy(alpha = 0.10f) else Color.Transparent)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(p.name, speaking = speaking, size = 46, level = level, userId = p.identity)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(p.name + if (p.isLocal) " (تو)" else "",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(when { p.muted -> "میکروفون بسته"; speaking -> "در حال صحبت"; else -> "ساکت" },
+                color = if (speaking) Saffron else Muted,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Box(Modifier.width(46.dp), contentAlignment = Alignment.Center) {
+            if (speaking) PulseBars(active = true, level = level)
+        }
+        Spacer(Modifier.width(4.dp))
+        QualityBadge(p.quality, compact = true)
+    }
+}
+
+@Composable
+private fun PushToTalkButton(deafened: Boolean, feedback: (Int) -> Unit) {
+    var holding by remember { mutableStateOf(false) }
+    val levelsState = CallManager.levels.collectAsStateWithLifecycle()
+    val localLevel by remember { derivedStateOf { levelsState.value.localLevel } }
+    val holdLevel = if (holding) localLevel else 0f
+    Box(
+        Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(20.dp))
+            .background(if (holding) Saffron else Charcoal)
+            .border(
+                (1.5f + holdLevel * 2.5f).dp,
+                if (holding) Saffron else StrokeC, RoundedCornerShape(20.dp))
+            .semantics { contentDescription = "دکمه صحبت؛ نگه دار و حرف بزن، رها کن تا میکروفون بسته شود" }
+            .pointerInput(deafened) {
+                detectTapGestures(onPress = {
+                    if (!deafened) {
+                        holding = true
+                        CallManager.setMuted(false)
+                        feedback(ToneGenerator.TONE_PROP_BEEP)
+                        tryAwaitRelease()
+                        holding = false
+                        CallManager.setMuted(true)
+                    }
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                if (holding) Icons.Filled.Mic else Icons.Filled.MicOff,
+                contentDescription = null,
+                tint = if (holding) OnSaffron else Muted,
+                modifier = Modifier.size(28.dp),
+            )
+            Text(
+                if (deafened) "صدا قطع است" else if (holding) "در حال صحبت" else "نگه دار و حرف بزن",
+                color = if (holding) OnSaffron else Bone,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}
+
+/** Mic control with its own level collection, isolated from the panel. */
+@Composable
+private fun MicCallControl(muted: Boolean, modifier: Modifier, feedback: (Int) -> Unit) {
+    val levelsState = CallManager.levels.collectAsStateWithLifecycle()
+    val localLevel by remember { derivedStateOf { levelsState.value.localLevel } }
+    CallControl(
+        icon = if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+        label = if (muted) "باز کردن میک" else "بستن میک",
+        active = muted, modifier = modifier,
+        level = if (muted) 0f else localLevel,
+    ) {
+        CallManager.setMuted(!muted)
+        feedback(ToneGenerator.TONE_PROP_BEEP)
+    }
+}
+
+@Composable
+private fun CallPanel(prefs: Prefs, call: CallUiState) {
+    val feedback = rememberFeedback(prefs)
+    // No level collection here any more: collecting the whole levels flow
+    // at panel level recomposed every participant row and control on
+    // every voice tick, which felt like the call itself was lagging.
     val stateText = when (call.state) {
         CallState.CONNECTING -> "در حال اتصال"
         CallState.CONNECTED -> "متصل و در حال صحبت"
@@ -1375,36 +1550,26 @@ private fun CallPanel(prefs: Prefs, call: CallUiState) {
         CallState.ERROR -> call.error ?: "خطای اتصال"
         CallState.IDLE -> ""
     }
-    val stateColor by animateColorAsState(
-        when (call.state) {
-            CallState.CONNECTED -> Teal
-            CallState.RECONNECTING, CallState.CONNECTING -> Saffron
-            else -> Danger
-        }, tween(300), label = "callState"
-    )
-    // Speaking border strength follows the loudest real voice level with
-    // one short tween. No breathing loop: it cost a frame every tick.
-    val anyoneSpeaking = levels.speaking.isNotEmpty()
-    val loudest = levels.levels.values.maxOrNull() ?: 0f
-    val smoothLoudest by animateFloatAsState(loudest.coerceIn(0f, 1f), tween(80), label = "loudest")
-    val ringAlpha = 0.55f + smoothLoudest * 0.45f
+    val stateColor = when (call.state) {
+        CallState.CONNECTED -> Teal
+        CallState.RECONNECTING, CallState.CONNECTING -> Saffron
+        else -> Danger
+    }
     val connecting = call.state == CallState.CONNECTING || call.state == CallState.RECONNECTING
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceHigh),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         shape = RoundedCornerShape(26.dp),
         modifier = Modifier.fillMaxWidth().border(
-            1.5.dp,
-            if (anyoneSpeaking) Saffron.copy(alpha = ringAlpha) else stateColor.copy(alpha = 0.55f),
-            RoundedCornerShape(26.dp)
+            1.5.dp, stateColor.copy(alpha = 0.55f), RoundedCornerShape(26.dp)
         )
     ) {
         Column(Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(56.dp).clip(CircleShape).background(Charcoal),
                     contentAlignment = Alignment.Center) {
-                    PulseBars(
-                        active = call.state == CallState.CONNECTED,
-                        level = loudest,
+                    CallHeaderBars(
+                        connected = call.state == CallState.CONNECTED,
                         connecting = connecting,
                     )
                 }
@@ -1418,122 +1583,28 @@ private fun CallPanel(prefs: Prefs, call: CallUiState) {
                         Text(stateText, color = stateColor, style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false))
-                        if (call.startedAtMillis > 0L) {
-                            Text(
-                                "، مدت تماس ${formatCallDuration(nowMillis - call.startedAtMillis)}",
-                                color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                            )
-                        }
+                        CallTimerText(call.startedAtMillis, call.state)
                     }
                 }
                 QualityBadge(call.quality, compact = true)
             }
-            AnimatedVisibility(
-                visible = call.quality == "ضعیف" || call.quality == "قطع",
-                enter = expandVertically(tween(280, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
-                exit = shrinkVertically(tween(220)) + fadeOut(tween(150)),
-            ) {
-                Column {
-                    Spacer(Modifier.height(12.dp))
-                    Text("شبکه ضعیف است؛ صدا با بیت‌ریت کمتر و جبران خطا ادامه پیدا می‌کند.",
-                        color = Saffron, style = MaterialTheme.typography.bodySmall)
-                }
+            if (call.quality == "ضعیف" || call.quality == "قطع") {
+                Spacer(Modifier.height(12.dp))
+                Text("شبکه ضعیف است؛ صدا با بیت‌ریت کمتر و جبران خطا ادامه پیدا می‌کند.",
+                    color = Saffron, style = MaterialTheme.typography.bodySmall)
             }
             if (call.participants.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
-                call.participants.forEachIndexed { index, p ->
-                    val speaking = p.identity in levels.speaking
-                    val level = levels.levels[p.identity] ?: 0f
-                    val rowColor by animateColorAsState(
-                        if (speaking) Saffron.copy(alpha = 0.10f) else Color.Transparent,
-                        tween(120), label = "participantRow",
-                    )
-                    EnterAnimation(index) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 5.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(rowColor)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Avatar(p.name, speaking = speaking, size = 46, level = level, userId = p.identity)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(p.name + if (p.isLocal) " (تو)" else "",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(when { p.muted -> "میکروفون بسته"; speaking -> "در حال صحبت"; else -> "ساکت" },
-                                color = if (speaking) Saffron else Muted,
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                        AnimatedVisibility(
-                            visible = speaking,
-                            enter = fadeIn(tween(100)),
-                            exit = fadeOut(tween(100)),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                PulseBars(active = true, level = level)
-                                Spacer(Modifier.width(10.dp))
-                            }
-                        }
-                        QualityBadge(p.quality, compact = true)
-                    }
-                    }
-                }
+                call.participants.forEach { p -> ParticipantRow(p) }
             }
             if (prefs.pushToTalk && call.state == CallState.CONNECTED) {
                 Spacer(Modifier.height(18.dp))
-                var holding by remember { mutableStateOf(false) }
-                val holdLevel by animateFloatAsState(
-                    if (holding) levels.localLevel else 0f, tween(80), label = "pttLevel")
-                Box(
-                    Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(20.dp))
-                        .background(if (holding) Saffron else Charcoal)
-                        .border(
-                            (1.5f + holdLevel * 2.5f).dp,
-                            if (holding) Saffron else StrokeC, RoundedCornerShape(20.dp))
-                        .semantics { contentDescription = "دکمه صحبت؛ نگه دار و حرف بزن، رها کن تا میکروفون بسته شود" }
-                        .pointerInput(call.deafened) {
-                            detectTapGestures(onPress = {
-                                if (!call.deafened) {
-                                    holding = true
-                                    CallManager.setMuted(false)
-                                    feedback(ToneGenerator.TONE_PROP_BEEP)
-                                    tryAwaitRelease()
-                                    holding = false
-                                    CallManager.setMuted(true)
-                                }
-                            })
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            if (holding) Icons.Filled.Mic else Icons.Filled.MicOff,
-                            contentDescription = null,
-                            tint = if (holding) OnSaffron else Muted,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                            if (call.deafened) "صدا قطع است" else if (holding) "در حال صحبت" else "نگه دار و حرف بزن",
-                            color = if (holding) OnSaffron else Bone,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
+                PushToTalkButton(call.deafened, feedback)
             }
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!prefs.pushToTalk) {
-                    CallControl(
-                        icon = if (call.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        label = if (call.muted) "باز کردن میک" else "بستن میک",
-                        active = call.muted, modifier = Modifier.weight(1f),
-                        level = if (call.muted) 0f else levels.localLevel,
-                    ) {
-                        CallManager.setMuted(!call.muted)
-                        feedback(ToneGenerator.TONE_PROP_BEEP)
-                    }
+                    MicCallControl(call.muted, Modifier.weight(1f), feedback)
                 }
                 CallControl(
                     icon = if (call.deafened) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
@@ -1571,10 +1642,8 @@ private fun CallControl(
     level: Float = 0f, onClick: () -> Unit,
 ) {
     val (interaction, pressModifier) = rememberPressScale()
-    val container by animateColorAsState(
-        if (active) Danger else Charcoal, tween(180), label = "callControlColor"
-    )
-    val voiceLevel by animateFloatAsState(level.coerceIn(0f, 1f), tween(80), label = "micLevel")
+    val container = if (active) Danger else Charcoal
+    val voiceLevel = level.coerceIn(0f, 1f)
     Button(
         onClick = onClick,
         modifier = modifier.height(68.dp)
@@ -1616,7 +1685,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
     var server by remember { mutableStateOf(runCatching { prefs.server }.getOrDefault("")) }
     var dark by remember { mutableStateOf(runCatching { prefs.darkIcon }.getOrDefault(false)) }
     var logs by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf<String?>(null) }
+    // Status carries its kind: errors must not wear the green success
+    // colours (a failed photo pick used to look like it succeeded).
+    var status by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var avatarBusy by remember { mutableStateOf(false) }
     var avatarVersion by remember { mutableStateOf(user.avatarVersion) }
     var hasAvatar by remember { mutableStateOf(user.hasAvatar) }
@@ -1625,6 +1696,8 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
     var pushToTalk by remember { mutableStateOf(prefs.pushToTalk) }
     var joinMuted by remember { mutableStateOf(prefs.joinMuted) }
     var feedbackOn by remember { mutableStateOf(prefs.feedback) }
+    var noiseCancellation by remember { mutableStateOf(prefs.noiseCancellation) }
+    var micSensitivity by remember { mutableStateOf(prefs.micSensitivity) }
     // Photo Picker: no storage permission needed on any Android version.
     // Picking opens the crop editor; nothing uploads before confirmation.
     val photoPicker = rememberLauncherForActivityResult(
@@ -1639,8 +1712,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                         cropBitmap = bitmap
                     }
                     .onFailure {
-                        SohBatLog.log("avatar_pick_error", it.javaClass.simpleName)
-                        saved = it.message ?: "عکس خوانده نشد."
+                        status = (it.message ?: "عکس خوانده نشد.") to true
                     }
                 avatarBusy = false
             }
@@ -1664,7 +1736,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                     }.onSuccess { version ->
                         avatarVersion = version
                         hasAvatar = true
-                        saved = "عکس پروفایل ذخیره شد."
+                        status = "عکس پروفایل ذخیره شد." to false
                         cropBitmap = null
                     }.onFailure {
                         SohBatLog.log("avatar_upload_error", it.javaClass.simpleName)
@@ -1697,13 +1769,15 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp)),
             )
         }
-        saved?.let {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Teal.copy(alpha = 0.14f))
-                .border(1.dp, Teal.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+        status?.let { (message, isError) ->
+            val accent = if (isError) Danger else Teal
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .background(accent.copy(alpha = 0.14f))
+                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                 .padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(Teal))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
                 Spacer(Modifier.width(10.dp))
-                Text(it, style = MaterialTheme.typography.bodyMedium)
+                Text(message, color = Bone, style = MaterialTheme.typography.bodyMedium)
             }
         }
         SettingsCard("عکس پروفایل", index = 1) {
@@ -1729,7 +1803,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                                     ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }.onFailure {
                             SohBatLog.log("avatar_picker_error", it.javaClass.simpleName)
-                            saved = "گالری باز نشد."
+                            status = "گالری باز نشد." to true
                         }
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 50.dp),
@@ -1747,9 +1821,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                                 version
                             }.onSuccess { version ->
                                 avatarVersion = version; hasAvatar = false
-                                saved = "عکس پروفایل حذف شد."
+                                status = "عکس پروفایل حذف شد." to false
                             }
-                                .onFailure { saved = it.message ?: "عکس حذف نشد." }
+                                .onFailure { status = (it.message ?: "عکس حذف نشد.") to true }
                             avatarBusy = false
                         }
                     },
@@ -1774,6 +1848,37 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 "بازخورد کوتاه هنگام ورود، خروج و بستن میکروفون.",
                 feedbackOn,
             ) { feedbackOn = it; prefs.feedback = it }
+            SettingToggle(
+                "حذف نویز",
+                "نویز اضافه حذف می‌شود. خاموشش صدا را خام‌تر و حساس‌تر می‌کند.",
+                noiseCancellation,
+            ) { noiseCancellation = it; prefs.noiseCancellation = it }
+            Spacer(Modifier.height(8.dp))
+            Text("حساسیت میکروفون", color = Bone, style = MaterialTheme.typography.bodyLarge)
+            Text("زیاد، صدای آرام را هم می‌گیرد. تغییرهای میکروفون از تماس بعدی اعمال می‌شوند.",
+                color = Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Charcoal).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    MicSensitivity.LOW to "کم",
+                    MicSensitivity.MEDIUM to "متوسط",
+                    MicSensitivity.HIGH to "زیاد",
+                ).forEach { (value, label) ->
+                    val selected = micSensitivity == value
+                    Box(
+                        Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(11.dp))
+                            .background(if (selected) Saffron else Color.Transparent)
+                            .clickable { micSensitivity = value; prefs.micSensitivity = value },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, color = if (selected) OnSaffron else Muted,
+                            style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
         }
         SettingsCard("سرور", index = 2) {
             SohBatField(server, { server = it }, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
@@ -1781,8 +1886,8 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
             PrimaryButton("ذخیره سرور") {
                 val changed = Prefs.normalizeServer(server) != prefs.server
                 prefs.server = server; server = prefs.server
-                prefs.rememberServer(server)
-                saved = if (changed) "سرور عوض شد؛ دوباره وارد شو." else "ذخیره شد."
+                prefs.rememberServer(serverState.value)
+                status = (if (changed) "سرور عوض شد؛ دوباره وارد شو." else "ذخیره شد.") to false
                 if (changed) onLogout()
             }
         }
@@ -1809,7 +1914,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                             .border(1.5.dp, tileBorder, RoundedCornerShape(18.dp))
                             .clickable {
                                 dark = value; prefs.darkIcon = value; setAppIcon(context, value)
-                                saved = "آیکون $label انتخاب شد."
+                                status = "آیکون $label انتخاب شد." to false
                             }
                             .padding(vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -1841,7 +1946,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                     runCatching {
                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.parse("package:${context.packageName}")))
-                    }.onFailure { saved = "تنظیمات برنامه باز نشد." }
+                    }.onFailure { status = "تنظیمات برنامه باز نشد." to true }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                 shape = RoundedCornerShape(14.dp),
@@ -1860,7 +1965,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 }
                 OutlinedButton(onClick = {
                     if (logs.isNotBlank()) clipboard.setText(AnnotatedString(logs))
-                    saved = "لاگ کپی شد."
+                    status = "لاگ کپی شد." to false
                 }, modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {
                     Text("کپی لاگ", color = Bone)
                 }

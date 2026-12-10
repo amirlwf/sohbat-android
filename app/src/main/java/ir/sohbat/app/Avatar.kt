@@ -5,11 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +92,26 @@ object AvatarCropMath {
     }
 }
 
+/** Pure sizing decisions for avatar decoding, kept separate for unit tests. */
+object AvatarDecodeMath {
+    fun sampleSize(width: Int, height: Int, maxLongSide: Int): Int {
+        if (width <= 0 || height <= 0 || maxLongSide <= 0) return 1
+        var sample = 1
+        val longest = max(width, height)
+        while (longest / (sample * 2) > maxLongSide) sample *= 2
+        return sample
+    }
+
+    fun targetSize(width: Int, height: Int, maxLongSide: Int): Pair<Int, Int> {
+        if (width <= 0 || height <= 0 || maxLongSide <= 0) return width to height
+        val longest = max(width, height)
+        if (longest <= maxLongSide) return width to height
+        val ratio = maxLongSide.toFloat() / longest
+        return max(1, (width * ratio).roundToInt()) to
+            max(1, (height * ratio).roundToInt())
+    }
+}
+
 /**
  * Profile photo pipeline. The picked image is decoded sampled to at most
  * about 2048 px on the long side for editing, EXIF orientation is applied,
@@ -104,23 +126,46 @@ object AvatarCompressor {
 
     suspend fun decodeForEditing(context: Context, uri: Uri): Bitmap = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: throw IllegalArgumentException("عکس خوانده نشد.")
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        val mime = runCatching { resolver.getType(uri) }.getOrNull()
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) } ?: "unknown"
+        // Only the error type and MIME type are logged, never the URI.
+        val bitmap = runCatching { decodeBitmapFactory(context, uri) }
+            .onFailure {
+                SohBatLog.log("avatar_decode_fallback",
+                    "type=${it.javaClass.simpleName} mime=$mime")
+            }
+            .getOrNull() ?: decodeImageDecoder(context, uri)
+        if (bitmap == null) {
+            SohBatLog.log("avatar_decode_error", "type=Unsupported mime=$mime")
             throw IllegalArgumentException("این عکس پشتیبانی نمی‌شود.")
         }
-        var sample = 1
-        val longest = max(bounds.outWidth, bounds.outHeight)
-        while (longest / (sample * 2) > MAX_EDIT_SIZE) sample *= 2
+        bitmap
+    }
+
+    /** BitmapFactory path. Returns null when it cannot read the format so
+     *  the caller can fall back to ImageDecoder (HEIC/AVIF and friends). */
+    private fun decodeBitmapFactory(context: Context, uri: Uri): Bitmap? {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        // decodeStream with inJustDecodeBounds returns null by design; only
+        // a null stream means the photo could not be opened at all. The old
+        // code chained ?: throw onto the decode result, so every valid
+        // photo failed with «عکس خوانده نشد».
+        val boundsStream = resolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("عکس خوانده نشد.")
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
+            inSampleSize = AvatarDecodeMath.sampleSize(bounds.outWidth, bounds.outHeight, MAX_EDIT_SIZE)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        var bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        val stream = resolver.openInputStream(uri)
             ?: throw IllegalArgumentException("عکس خوانده نشد.")
+        var bitmap = stream.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
 
         // Full EXIF orientation, including flips, so no photo edits sideways.
+        // ImageDecoder output never passes through here: it applies the
+        // orientation itself, and re-applying EXIF would rotate it twice.
         runCatching {
             val orientation = resolver.openInputStream(uri)?.use { input ->
                 ExifInterface(input).getAttributeInt(
@@ -155,7 +200,25 @@ object AvatarCompressor {
             if (scaled !== bitmap) bitmap.recycle()
             bitmap = scaled
         }
-        bitmap
+        return bitmap
+    }
+
+    /** Fallback for formats BitmapFactory cannot read (HEIC, AVIF on
+     *  supported devices). API 28+ only; minSdk is 26. The software
+     *  allocator keeps the bitmap in CPU memory so the crop editor and
+     *  JPEG compression can read its pixels. ImageDecoder applies EXIF
+     *  orientation itself, so no EXIF pass runs on its output. */
+    private fun decodeImageDecoder(context: Context, uri: Uri): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val (w, h) = AvatarDecodeMath.targetSize(
+                    info.size.width, info.size.height, MAX_EDIT_SIZE)
+                if (w != info.size.width || h != info.size.height) decoder.setTargetSize(w, h)
+            }
+        }.getOrNull()
     }
 
     /** Crop the user-chosen square and compress. Does not recycle [source];

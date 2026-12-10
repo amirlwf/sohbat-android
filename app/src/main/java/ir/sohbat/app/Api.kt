@@ -40,6 +40,14 @@ class Prefs(context: Context) {
     var feedback: Boolean
         get() = p.getBoolean("feedback", true)
         set(v) = p.edit().putBoolean("feedback", v).apply()
+    var noiseCancellation: Boolean
+        get() = p.getBoolean("noiseCancellation", true)
+        set(v) = p.edit().putBoolean("noiseCancellation", v).apply()
+    var micSensitivity: MicSensitivity
+        get() = MicSensitivity.fromName(p.getString("micSensitivity", null))
+        set(v) = p.edit().putString("micSensitivity", v.name).apply()
+    val micSettings: MicSettings
+        get() = MicSettings(noiseCancellation, micSensitivity)
     /** Servers the user typed themselves, newest first. No bundled default. */
     var recentServers: List<String>
         get() = p.getString("recentServers", "")?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()

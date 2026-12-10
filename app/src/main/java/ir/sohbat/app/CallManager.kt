@@ -11,10 +11,16 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.util.flow
+import livekit.org.webrtc.AudioTrackSink
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.log10
+import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,14 +66,91 @@ data class CallUiState(
     val startedAtMillis: Long = 0L,
 )
 
-/** Audio profile tuned for weak networks: speech bitrate ceiling, DTX + RED on. */
+enum class MicSensitivity {
+    LOW, MEDIUM, HIGH;
+    companion object {
+        fun fromName(name: String?): MicSensitivity =
+            entries.firstOrNull { it.name == name } ?: HIGH
+    }
+}
+
+/** User microphone choices. Defaults: noise cancellation on, sensitivity
+ *  high, so even quiet speech is picked up while extra noise is removed. */
+data class MicSettings(
+    val noiseCancellation: Boolean = true,
+    val sensitivity: MicSensitivity = MicSensitivity.HIGH,
+)
+
+/** Pure voice-level maths for the fast local meter. Kept separate so the
+ *  mapping, smoothing and quantisation are unit-testable without a mic. */
+object VoiceLevelMath {
+    /** RMS (0..1 of full scale) to a 0..1 display level on a dB scale.
+     *  -55 dBFS is silence, -12 dBFS is full. Quiet speech around
+     *  -40 dBFS still reads about 0.35, so the ring reacts to a whisper
+     *  without room noise at -60 dBFS moving it. */
+    fun levelFromRms(rms: Double): Float {
+        if (rms.isNaN() || rms <= 0.0) return 0f
+        val db = 20.0 * log10(rms.coerceAtMost(1.0))
+        return ((db + 55.0) / 43.0).coerceIn(0.0, 1.0).toFloat()
+    }
+
+    fun rmsOf(samples: ShortArray, count: Int = samples.size): Double {
+        val n = count.coerceIn(0, samples.size)
+        if (n == 0) return 0.0
+        var sum = 0.0
+        for (i in 0 until n) {
+            val v = samples[i] / 32768.0
+            sum += v * v
+        }
+        return sqrt(sum / n)
+    }
+
+    /** Fast attack so the animation starts with the voice, slower release
+     *  so it falls smoothly instead of flickering between syllables. */
+    fun smooth(previous: Float, target: Float): Float {
+        val p = if (previous.isNaN()) 0f else previous.coerceIn(0f, 1f)
+        val t = if (target.isNaN()) 0f else target.coerceIn(0f, 1f)
+        val factor = if (t > p) 0.65f else 0.28f
+        return p + (t - p) * factor
+    }
+
+    fun quantize(level: Float): Float =
+        ((level.coerceIn(0f, 1f) * 50).toInt() / 50f)
+
+    fun isSpeaking(level: Float): Boolean = level > 0.07f
+}
+
+/**
+ * Audio profile tuned for weak networks and quiet speech.
+ *
+ * Sensitivity is a real capture/publish mapping, not a label: high keeps
+ * AGC on and DTX off so the start of a quiet word is not clipped as
+ * silence; medium keeps AGC with DTX on; low turns AGC off with DTX on.
+ * DTX off costs more packets during silence (comfort-noise frames are
+ * replaced by regular frames) and a little battery; RED stays on so loss
+ * on weak networks is still covered. Echo cancellation stays on even
+ * when noise cancellation is off, or speakerphone echo comes back; the
+ * raw mode drops noise suppression, high-pass and typing detection.
+ *
+ * LiveKit Android 2.32 exposes these options at track creation
+ * (RoomOptions capture defaults); there is no verified runtime setter on
+ * the published track, so changes apply from the next call. The UI says
+ * so instead of pretending the toggle is live.
+ */
 object AudioProfile {
     const val MAX_BITRATE = 48_000
-    fun capture() = LocalAudioTrackOptions(
-        noiseSuppression = true, echoCancellation = true, autoGainControl = true,
-        highPassFilter = true, typingNoiseDetection = true,
+    fun capture(settings: MicSettings = MicSettings()) = LocalAudioTrackOptions(
+        noiseSuppression = settings.noiseCancellation,
+        echoCancellation = true,
+        autoGainControl = settings.sensitivity != MicSensitivity.LOW,
+        highPassFilter = settings.noiseCancellation,
+        typingNoiseDetection = settings.noiseCancellation,
     )
-    fun publish() = AudioTrackPublishDefaults(audioBitrate = MAX_BITRATE, dtx = true, red = true)
+    fun publish(settings: MicSettings = MicSettings()) = AudioTrackPublishDefaults(
+        audioBitrate = MAX_BITRATE,
+        dtx = settings.sensitivity != MicSensitivity.HIGH,
+        red = true,
+    )
     fun qualityLabel(q: ConnectionQuality): String = when (q) {
         ConnectionQuality.EXCELLENT -> "عالی"
         ConnectionQuality.GOOD -> "خوب"
@@ -98,6 +181,94 @@ object CallManager {
     private var eventJob: Job? = null
     private var appContext: Context? = null
     private var generation = 0L
+    private var localTrack: LocalAudioTrack? = null
+    private var localIdentity: String? = null
+    @Volatile private var lastSinkAtMillis = 0L
+    @Volatile private var sinkLevel = 0f
+    private var lastSinkPublishAt = 0L
+    private val levelLock = Any()
+
+    /**
+     * Fast local meter from the samples LiveKit already captured.
+     * Participant.audioLevel is computed on the server (400 ms update
+     * interval, smoothed over intervals) and delivered back, which is why
+     * the speaking animation started about a second late no matter how
+     * fast we polled it. This sink taps the existing capture path through
+     * LocalAudioTrack.addSink: no second AudioRecord, so the microphone
+     * is never stolen from the call on Samsung/Xiaomi or anywhere else.
+     * Callbacks arrive roughly every 10 ms on the audio thread; the work
+     * is one RMS pass over the buffer and publishing is throttled.
+     */
+    private val levelSink = object : AudioTrackSink {
+        override fun onData(
+            audioData: ByteBuffer, bitsPerSample: Int, sampleRate: Int,
+            numberOfChannels: Int, numberOfFrames: Int,
+            absoluteCaptureTimestampMs: Long,
+        ) {
+            if (bitsPerSample != 16 || numberOfFrames <= 0) return
+            val pcm = audioData.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+            val count = minOf(pcm.remaining(), numberOfFrames * maxOf(1, numberOfChannels))
+            if (count <= 0) return
+            var sum = 0.0
+            var i = 0
+            while (i < count) {
+                val v = pcm.get(i) / 32768.0
+                sum += v * v
+                i++
+            }
+            val target = VoiceLevelMath.levelFromRms(sqrt(sum / count))
+            sinkLevel = VoiceLevelMath.smooth(sinkLevel, target)
+            lastSinkAtMillis = System.currentTimeMillis()
+            publishLocalLevel()
+        }
+    }
+
+    private fun publishLocalLevel() {
+        val now = System.currentTimeMillis()
+        val muted = _ui.value.muted || _ui.value.deafened
+        val level = if (muted) 0f else VoiceLevelMath.quantize(sinkLevel)
+        synchronized(levelLock) {
+            val current = _levels.value
+            val speaking = !muted && VoiceLevelMath.isSpeaking(level)
+            if (level == current.localLevel && speaking == current.localSpeaking) return
+            // At most one publish per 40 ms while speaking; a drop to
+            // silence always publishes at once so the ring stops with the
+            // voice instead of trailing it.
+            if (level > 0f && now - lastSinkPublishAt < 40) return
+            lastSinkPublishAt = now
+            val id = localIdentity
+            _levels.value = current.copy(
+                localLevel = level,
+                localSpeaking = speaking,
+                levels = if (id != null) current.levels + (id to level) else current.levels,
+                speaking = when {
+                    id == null -> current.speaking
+                    speaking -> current.speaking + id
+                    else -> current.speaking - id
+                },
+            )
+        }
+    }
+
+    /** Attach the level sink to the current local track, if it changed.
+     *  The track only exists after the microphone is first enabled, so
+     *  this runs after join, after unmute and from the 1 s poller. */
+    private fun attachLevelSink(r: Room) {
+        if (localIdentity == null) {
+            localIdentity = r.localParticipant.identity?.value
+                ?: r.localParticipant.sid?.value
+        }
+        val track = r.localParticipant
+            .getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack
+        if (track === localTrack) return
+        localTrack?.let { old -> runCatching { old.removeSink(levelSink) } }
+        localTrack = track
+        sinkLevel = 0f
+        if (track != null) {
+            runCatching { track.addSink(levelSink) }
+                .onFailure { SohBatLog.log("level_sink_error", it.javaClass.simpleName) }
+        }
+    }
 
     private val _ui = MutableStateFlow(CallUiState())
     val ui: StateFlow<CallUiState> = _ui
@@ -111,11 +282,19 @@ object CallManager {
      * leaves the screen (or the Activity is destroyed) while connecting,
      * cancelling the UI coroutine must not cancel the call with it.
      */
-    suspend fun join(context: Context, channel: Channel, token: VoiceToken, startMuted: Boolean = false) {
-        scope.async { joinInternal(context.applicationContext, channel, token, startMuted) }.await()
+    suspend fun join(
+        context: Context, channel: Channel, token: VoiceToken,
+        startMuted: Boolean = false, micSettings: MicSettings = MicSettings(),
+    ) {
+        scope.async {
+            joinInternal(context.applicationContext, channel, token, startMuted, micSettings)
+        }.await()
     }
 
-    private suspend fun joinInternal(ctx: Context, channel: Channel, token: VoiceToken, startMuted: Boolean) {
+    private suspend fun joinInternal(
+        ctx: Context, channel: Channel, token: VoiceToken,
+        startMuted: Boolean, micSettings: MicSettings,
+    ) {
         joinMutex.withLock {
             appContext = ctx
             // The microphone FGS cannot be created without RECORD_AUDIO on
@@ -140,8 +319,8 @@ object CallManager {
                     RoomOptions(
                         adaptiveStream = true,
                         dynacast = true,
-                        audioTrackCaptureDefaults = AudioProfile.capture(),
-                        audioTrackPublishDefaults = AudioProfile.publish(),
+                        audioTrackCaptureDefaults = AudioProfile.capture(micSettings),
+                        audioTrackPublishDefaults = AudioProfile.publish(micSettings),
                     )
                 )
                 room = r
@@ -154,6 +333,9 @@ object CallManager {
                     return
                 }
                 r.localParticipant.setMicrophoneEnabled(!startMuted)
+                localIdentity = r.localParticipant.identity?.value
+                    ?: r.localParticipant.sid?.value
+                attachLevelSink(r)
                 _ui.value = _ui.value.copy(state = CallState.CONNECTED, error = null,
                     muted = startMuted, startedAtMillis = System.currentTimeMillis())
                 SohBatLog.log("call_connected", "channel=${channel.id}")
@@ -221,16 +403,25 @@ object CallManager {
         pollJob = scope.launch {
             while (true) {
                 refreshParticipants(r)
+                // The local track appears on first unmute and can be
+                // replaced; keep the level sink attached to the live one.
+                attachLevelSink(r)
                 // General state (quality, mute) at 1 s. Voice levels have
-                // their own fast path below; this loop stays cheap.
+                // their own fast path; this loop stays cheap.
                 delay(1000)
             }
         }
     }
 
-    /** LiveKit has no fast level event, so levels are read every 100 ms
-     *  into their own flow. Quantised to 0.05 and published only on change;
-     *  with no UI collector (background) it idles at 500 ms checks. */
+    /**
+     * Remote levels only exist as the server-computed audioLevel, so they
+     * are polled at 200 ms and can still trail the voice a little; that
+     * is a LiveKit server property, not something polling faster fixes.
+     * The local level comes from the capture sink instead and is never
+     * overwritten here while the sink is alive. If a device/SDK path
+     * never delivers sink samples, the local level falls back to the
+     * server value after one second of sink silence.
+     */
     private fun startLevels(r: Room) {
         levelJob?.cancel()
         levelJob = scope.launch {
@@ -242,23 +433,36 @@ object CallManager {
                 }
                 val local = r.localParticipant
                 val muted = _ui.value.muted || _ui.value.deafened
-                fun q(level: Float) = ((level.coerceIn(0f, 1f) * 20).toInt() / 20f)
+                fun q(level: Float) = VoiceLevelMath.quantize(level)
                 val levels = HashMap<String, Float>()
                 val speaking = HashSet<String>()
-                (listOf(local) + r.remoteParticipants.values).forEach { p ->
+                r.remoteParticipants.values.forEach { p ->
                     val id = p.identity?.value ?: p.sid?.value ?: return@forEach
                     val micMuted = p.getTrackPublication(Track.Source.MICROPHONE)?.muted ?: true
                     levels[id] = if (micMuted) 0f else q(p.audioLevel)
                     if (p.isSpeaking && !micMuted) speaking.add(id)
                 }
-                val next = VoiceLevels(
-                    localLevel = if (muted) 0f else q(local.audioLevel),
-                    localSpeaking = local.isSpeaking && !muted,
-                    levels = levels,
-                    speaking = speaking,
-                )
-                if (next != _levels.value) _levels.value = next
-                delay(100)
+                synchronized(levelLock) {
+                    val current = _levels.value
+                    val sinkAlive = System.currentTimeMillis() - lastSinkAtMillis < 1000
+                    val localLevel: Float
+                    val localSpeaking: Boolean
+                    if (sinkAlive) {
+                        localLevel = current.localLevel
+                        localSpeaking = current.localSpeaking
+                    } else {
+                        localLevel = if (muted) 0f else q(local.audioLevel)
+                        localSpeaking = local.isSpeaking && !muted
+                    }
+                    val id = localIdentity
+                    if (id != null) {
+                        levels[id] = localLevel
+                        if (localSpeaking) speaking.add(id)
+                    }
+                    val next = VoiceLevels(localLevel, localSpeaking, levels, speaking)
+                    if (next != current) _levels.value = next
+                }
+                delay(200)
             }
         }
     }
@@ -299,6 +503,11 @@ object CallManager {
                 if (room !== r) return@withLock
                 runCatching {
                     r.localParticipant.setMicrophoneEnabled(!_ui.value.muted && !_ui.value.deafened)
+                    attachLevelSink(r)
+                    if (_ui.value.muted || _ui.value.deafened) {
+                        sinkLevel = 0f
+                        publishLocalLevel()
+                    }
                 }.onFailure { SohBatLog.log("mic_toggle_error", it.javaClass.simpleName) }
             }
         }
@@ -352,7 +561,12 @@ object CallManager {
     private fun leaveInternal(stopService: Boolean) {
         pollJob?.cancel(); pollJob = null
         levelJob?.cancel(); levelJob = null
-        _levels.value = VoiceLevels()
+        localTrack?.let { track -> runCatching { track.removeSink(levelSink) } }
+        localTrack = null
+        localIdentity = null
+        sinkLevel = 0f
+        lastSinkAtMillis = 0L
+        synchronized(levelLock) { _levels.value = VoiceLevels() }
         eventJob?.cancel(); eventJob = null
         val r = room
         room = null
