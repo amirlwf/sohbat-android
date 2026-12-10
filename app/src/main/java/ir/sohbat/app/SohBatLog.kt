@@ -1,30 +1,92 @@
 package ir.sohbat.app
 
 import android.content.Context
+import android.os.Build
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
-/** Local smart log. Never pass tokens, passwords or invite codes here. */
+/**
+ * Smart local log: structured JSON lines, rotating at 256 KB, written on a
+ * single background thread so logging never stalls the UI or a call.
+ * Passwords, tokens, invite codes and bearer values are redacted before
+ * anything touches disk. Never pass secrets here on purpose.
+ */
 object SohBatLog {
-    private var file: File? = null
-    fun init(context: Context) {
-        file = File(context.filesDir, "sohbat.log")
+    private const val MAX_BYTES = 256 * 1024
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sohbat-log").apply { isDaemon = true }
     }
-    @Synchronized
+    @Volatile private var file: File? = null
+    @Volatile private var appVersion: String = "0.1"
+
+    fun init(context: Context) {
+        runCatching {
+            file = File(context.filesDir, "sohbat.log")
+            appVersion = context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName ?: "0.1"
+        }
+        installCrashHandler()
+    }
+
     fun log(event: String, detail: String = "") {
         val f = file ?: return
-        runCatching {
-            if (f.length() > 256 * 1024) {
-                val old = File(f.parent, "sohbat.log.1")
-                old.delete(); f.renameTo(old)
+        val safeEvent = event.take(64)
+        val safeDetail = redact(detail).take(500)
+        executor.execute {
+            runCatching {
+                if (f.length() > MAX_BYTES) {
+                    val old = File(f.parent, "sohbat.log.1")
+                    old.delete()
+                    f.renameTo(old)
+                }
+                val line = JSONObject()
+                    .put("ts", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
+                    .put("event", safeEvent)
+                    .put("detail", safeDetail)
+                    .put("version", appVersion)
+                    .put("android", Build.VERSION.SDK_INT)
+                    .toString()
+                f.appendText(line + "\n")
             }
-            val ts = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
-            val safe = detail.replace(Regex("(?i)(token|password|authorization|bearer)\\S*"), "[redacted]")
-            f.appendText("$ts $event $safe\n")
         }
     }
-    fun read(): String = runCatching { file?.readText()?.takeLast(20000) ?: "" }.getOrDefault("")
-    fun clear() { runCatching { file?.writeText("") } }
+
+    /** Blocking read for the settings screen; call from a background thread. */
+    fun read(): String = runCatching {
+        val f = file ?: return ""
+        if (!f.exists()) "" else f.readText().takeLast(20_000)
+    }.getOrDefault("")
+
+    fun clear() {
+        val f = file ?: return
+        executor.execute { runCatching { if (f.exists()) f.writeText("") } }
+    }
+
+    private fun redact(detail: String): String = detail
+        .replace(Regex("(?i)(password|token|secret|authorization|invite|code)\\s*[:=]\\s*\\S+"), "$1=[redacted]")
+        .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [redacted]")
+        .replace(Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"), "[redacted-jwt]")
+
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                // Synchronous best-effort write: the process is about to die.
+                file?.appendText(
+                    JSONObject()
+                        .put("ts", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
+                        .put("event", "crash")
+                        .put("detail", redact("${error.javaClass.simpleName}: ${error.message ?: ""}").take(500))
+                        .put("version", appVersion)
+                        .put("android", Build.VERSION.SDK_INT)
+                        .toString() + "\n"
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
 }

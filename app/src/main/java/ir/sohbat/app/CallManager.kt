@@ -153,7 +153,7 @@ object CallManager {
         pollJob = scope.launch {
             while (true) {
                 refreshParticipants(r)
-                delay(400)
+                delay(500)
             }
         }
     }
@@ -168,16 +168,19 @@ object CallManager {
                 identity = p.identity?.value ?: p.sid?.value ?: "?",
                 name = p.name?.takeIf { it.isNotBlank() } ?: (p.identity?.value ?: "کاربر"),
                 speaking = p.isSpeaking,
-                audioLevel = p.audioLevel,
+                // Quantised so tiny level jitter does not rebuild the UI.
+                audioLevel = (p.audioLevel * 10).toInt() / 10f,
                 muted = mic?.muted ?: true,
                 quality = AudioProfile.qualityLabel(p.connectionQuality),
                 isLocal = p === local,
             )
         }
-        _ui.value = _ui.value.copy(
-            participants = list,
-            quality = AudioProfile.qualityLabel(local.connectionQuality),
-        )
+        val quality = AudioProfile.qualityLabel(local.connectionQuality)
+        // Publish only on a real change. Rewriting identical state every
+        // poll recomposed the whole home screen and felt like heavy lag.
+        if (list != _ui.value.participants || quality != _ui.value.quality) {
+            _ui.value = _ui.value.copy(participants = list, quality = quality)
+        }
     }
 
     fun setMuted(muted: Boolean) {

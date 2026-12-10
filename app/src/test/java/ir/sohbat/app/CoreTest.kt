@@ -27,6 +27,19 @@ class CoreTest {
     @Test fun callStateStartsIdle() {
         assertEquals(CallState.IDLE, CallUiState().state)
     }
+    @Test fun versionCompare() {
+        assertTrue(isNewerVersion("0.1", "v0.2"))
+        assertTrue(isNewerVersion("0.9", "0.10"))
+        assertTrue(isNewerVersion("0.1", "0.1.1"))
+        assertTrue(!isNewerVersion("0.1", "v0.1"))
+        assertTrue(!isNewerVersion("0.1", "0.1.0"))
+        assertTrue(!isNewerVersion("0.2", "v0.1"))
+        assertTrue(!isNewerVersion("0.1", ""))
+    }
+    @Test fun avatarCompressionTargets() {
+        assertEquals(512, AvatarCompressor.MAX_SIZE)
+        assertTrue(AvatarCompressor.MAX_BYTES <= 150 * 1024)
+    }
     @Test fun callUiDefaultsAreHonest() {
         val ui = CallUiState()
         assertTrue(ui.participants.isEmpty())

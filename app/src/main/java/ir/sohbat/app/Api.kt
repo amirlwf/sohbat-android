@@ -8,7 +8,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-data class User(val id: String, val username: String, val displayName: String, val role: String) {
+data class User(
+    val id: String, val username: String, val displayName: String, val role: String,
+    val hasAvatar: Boolean = false, val avatarVersion: Int = 0,
+) {
     val isAdmin get() = role == "admin"
 }
 data class Community(val id: String, val name: String, val memberCount: Int)
@@ -79,7 +82,8 @@ class Api(private val prefs: Prefs) {
         }
 
     private fun user(o: JSONObject) = User(
-        o.optString("id"), o.optString("username"), o.optString("displayName"), o.optString("role", "user")
+        o.optString("id"), o.optString("username"), o.optString("displayName"), o.optString("role", "user"),
+        o.optBoolean("hasAvatar"), o.optInt("avatarVersion"),
     )
 
     suspend fun register(username: String, displayName: String, password: String): User {
@@ -125,5 +129,73 @@ class Api(private val prefs: Prefs) {
     suspend fun voiceToken(channelId: String): VoiceToken {
         val r = request("POST", "/api/voice/$channelId/token", JSONObject())
         return VoiceToken(r.getString("url"), r.getString("token"), r.optString("room"))
+    }
+
+    /** Avatar contract with the chosen server: binary image body up,
+     *  binary image down. Only the phone-compressed JPEG is ever sent. */
+    /** Returns the new avatarVersion from the server response. */
+    suspend fun uploadAvatar(jpeg: ByteArray): Int = withContext(Dispatchers.IO) {
+        val conn = URL(prefs.server + "/api/me/avatar").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "PUT"
+            conn.connectTimeout = 12000
+            conn.readTimeout = 20000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "image/jpeg")
+            prefs.token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            conn.outputStream.use { it.write(jpeg) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                SohBatLog.log("avatar_upload_error", "status=$code bytes=${jpeg.size}")
+                throw ApiException(code, "عکس پروفایل ذخیره نشد. دوباره تلاش کن.")
+            }
+            SohBatLog.log("avatar_uploaded", "bytes=${jpeg.size}")
+            val body = runCatching {
+                JSONObject(conn.inputStream.bufferedReader().readText())
+            }.getOrNull()
+            body?.optJSONObject("avatar")?.optInt("avatarVersion")
+                ?: body?.optJSONObject("user")?.optInt("avatarVersion") ?: 0
+        } catch (e: ApiException) { throw e }
+        catch (e: Exception) {
+            SohBatLog.log("avatar_upload_error", "type=${e.javaClass.simpleName}")
+            throw ApiException(0, "اتصال به سرور برقرار نشد. عکس ذخیره نشد.")
+        } finally { conn.disconnect() }
+    }
+
+    suspend fun deleteAvatar(): Int = withContext(Dispatchers.IO) {
+        val conn = URL(prefs.server + "/api/me/avatar").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "DELETE"
+            conn.connectTimeout = 12000
+            conn.readTimeout = 20000
+            prefs.token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            val code = conn.responseCode
+            if (code !in 200..299 && code != 404) {
+                SohBatLog.log("avatar_delete_error", "status=$code")
+                throw ApiException(code, "عکس پروفایل حذف نشد.")
+            }
+            SohBatLog.log("avatar_deleted")
+            val body = runCatching {
+                JSONObject(conn.inputStream.bufferedReader().readText())
+            }.getOrNull()
+            body?.optJSONObject("avatar")?.optInt("avatarVersion")
+                ?: body?.optJSONObject("user")?.optInt("avatarVersion") ?: 0
+        } finally { conn.disconnect() }
+    }
+
+    suspend fun avatarBytes(userId: String): ByteArray? = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(userId, "UTF-8")
+        val conn = URL(prefs.server + "/api/users/$encoded/avatar").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            prefs.token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            if (conn.responseCode != 200) return@withContext null
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.size > 512 * 1024) null else bytes
+        } catch (e: Exception) {
+            SohBatLog.log("avatar_load_error", "type=${e.javaClass.simpleName}")
+            null
+        } finally { conn.disconnect() }
     }
 }

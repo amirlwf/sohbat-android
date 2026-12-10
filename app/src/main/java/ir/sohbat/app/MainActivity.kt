@@ -16,7 +16,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -27,9 +26,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
@@ -100,7 +97,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,11 +104,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -179,13 +175,11 @@ private fun EnterAnimation(index: Int = 0, content: @Composable () -> Unit) {
             visible = true
         }
     }
+    // Fade only: slide and scale on every card cost frames on weak phones.
     AnimatedVisibility(
         visible = visible,
-        enter = if (reduced) fadeIn(tween(0)) else
-            fadeIn(tween(320, easing = FastOutSlowInEasing)) +
-                slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 5 } +
-                scaleIn(tween(360, easing = FastOutSlowInEasing), initialScale = 0.97f),
-        exit = fadeOut(tween(120)),
+        enter = if (reduced) fadeIn(tween(0)) else fadeIn(tween(260, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(100)),
     ) { content() }
 }
 
@@ -197,8 +191,8 @@ private fun rememberPressScale(): Pair<MutableInteractionSource, Modifier> {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        if (pressed && !reduced) 0.96f else 1f,
-        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        if (pressed && !reduced) 0.97f else 1f,
+        tween(90, easing = FastOutSlowInEasing),
         label = "pressScale",
     )
     return interaction to Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
@@ -212,15 +206,17 @@ private val Vazirmatn = FontFamily(
     Font(R.font.vazirmatn_extrabold, FontWeight.ExtraBold),
 )
 
+// Vazirmatn needs generous line height or the tops and bottoms of Persian
+// glyphs clip; every style keeps roughly 1.7x line height.
 private fun sohbatTypography() = Typography(
-    displaySmall = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp, lineHeight = 44.sp),
-    headlineMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 36.sp),
-    titleLarge = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 30.sp),
-    titleMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 26.sp),
-    bodyLarge = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 27.sp),
-    bodyMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 24.sp),
-    bodySmall = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = 12.5.sp, lineHeight = 21.sp),
-    labelLarge = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 24.sp),
+    displaySmall = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.ExtraBold, fontSize = 32.sp, lineHeight = 52.sp),
+    headlineMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.ExtraBold, fontSize = 25.sp, lineHeight = 42.sp),
+    titleLarge = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 34.sp),
+    titleMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 28.sp),
+    bodyLarge = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 29.sp),
+    bodyMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = 14.5.sp, lineHeight = 26.sp),
+    bodySmall = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 23.sp),
+    labelLarge = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 26.sp),
     labelMedium = TextStyle(fontFamily = Vazirmatn, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 22.sp),
 )
 
@@ -239,11 +235,15 @@ class MainActivity : ComponentActivity() {
                 typography = sohbatTypography(),
             ) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(listOf(CharcoalTop, Charcoal, Charcoal))
-                        )
-                    ) { SohBatRoot() }
+                    // Surface sets the default content colour to bone. Without
+                    // it, text outside cards fell back to black on charcoal.
+                    Surface(color = Charcoal, contentColor = Bone, modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(listOf(CharcoalTop, Charcoal, Charcoal))
+                            )
+                        ) { SohBatRoot() }
+                    }
                 }
             }
         }
@@ -270,12 +270,45 @@ private fun SohBatRoot() {
     }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    var update by remember { mutableStateOf<UpdateInfo?>(null) }
     LaunchedEffect(Unit) {
+        AvatarStore.init(context, api, prefs.server)
         if (prefs.token != null) {
             runCatching { api.me() }.onSuccess { user = it; screen = Screen.HOME }
                 .onFailure { prefs.token = null }
             loading = false
         }
+        // Smart update check on every entry, silently in the background.
+        val current = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "0.1"
+        update = UpdateChecker.check(current)
+    }
+
+    update?.let { info ->
+        AlertDialog(
+            onDismissRequest = { update = null },
+            containerColor = SurfaceC,
+            title = { Text("نسخه تازه صحبت", color = Bone, style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text("نسخه ${info.version} منتشر شده است. می‌خواهی دانلودش کنی؟",
+                    color = Muted, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                Button(onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl)))
+                    }.onFailure { SohBatLog.log("update_open_error", it.javaClass.simpleName) }
+                    update = null
+                }, colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron),
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("دانلود") }
+            },
+            dismissButton = {
+                TextButton(onClick = { update = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("بعداً", color = Muted)
+                }
+            },
+        )
     }
 
     if (!micGranted && !micAsked) {
@@ -300,18 +333,16 @@ private fun SohBatRoot() {
     AnimatedContent(
         screen,
         transitionSpec = {
+            // Fade only between screens; slide and scale cost frames.
             if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-            else (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
-                slideInHorizontally(tween(340, easing = FastOutSlowInEasing)) { -it / 7 } +
-                scaleIn(tween(340, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
-                (fadeOut(tween(180)) + slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 9 })
+            else fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(160))
         },
         label = "screen",
     ) { s ->
         when {
             loading -> LoadingState()
             s == Screen.AUTH || user == null -> AuthScreen(prefs, api) { u -> user = u; screen = Screen.HOME }
-            s == Screen.SETTINGS -> SettingsScreen(prefs, user!!,
+            s == Screen.SETTINGS -> SettingsScreen(prefs, api, user!!,
                 onBack = { screen = Screen.HOME },
                 onLogout = { CallManager.leave(); prefs.token = null; user = null; screen = Screen.AUTH })
             else -> HomeScreen(api, user!!, micGranted,
@@ -343,26 +374,13 @@ fun PulseBars(
     val reduced = rememberReducedMotion()
     val heights = listOf(12, 26, 40, 20, 31)
     val unit = if (big) 1.5f else 1f
-    // Smooth the real audio level so bars glide instead of jittering.
+    // One smoothed level drives all bars directly. Per-bar spring animations
+    // and a connecting wave loop were a measurable frame cost, so they are
+    // gone; the bars still follow the real voice level.
     val smoothLevel by animateFloatAsState(
-        level.coerceIn(0f, 1f), tween(if (reduced) 0 else 140), label = "smoothLevel"
+        level.coerceIn(0f, 1f), tween(if (reduced) 0 else 160), label = "smoothLevel"
     )
-    // A travelling wave only while genuinely connecting or reconnecting.
-    // The loop stops entirely otherwise, so idle screens cost no frames.
-    var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(connecting, reduced) {
-        if (connecting && !reduced) {
-            while (true) {
-                animate(0f, 1f, animationSpec = tween(900, easing = FastOutSlowInEasing)) { value, _ ->
-                    phase = value
-                }
-            }
-        } else phase = 0f
-    }
-    val barColor by animateColorAsState(
-        if (active || connecting) Saffron else Muted.copy(alpha = 0.55f),
-        tween(if (reduced) 0 else 220), label = "barColor",
-    )
+    val barColor = if (active || connecting) Saffron else Muted.copy(alpha = 0.55f)
     Row(modifier.semantics {
             contentDescription = when {
                 connecting -> "در حال اتصال"
@@ -372,25 +390,14 @@ fun PulseBars(
         },
         horizontalArrangement = Arrangement.spacedBy((4 * unit).dp),
         verticalAlignment = Alignment.CenterVertically) {
-        heights.forEachIndexed { i, h ->
-            val wave = if (connecting && !reduced) {
-                val distance = kotlin.math.abs(phase * 5f - i)
-                (1f - (distance / 2.5f).coerceIn(0f, 1f)) * 0.75f + 0.25f
-            } else 1f
+        heights.forEach { h ->
             val target = when {
-                connecting -> h * unit * wave
+                connecting -> h * unit * 0.7f
                 active -> h * unit * (0.45f + smoothLevel * 0.95f)
                 else -> 9f * unit
             }
-            val animated by animateFloatAsState(
-                target,
-                if (reduced) tween(0) else spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow
-                ),
-                label = "bar$i",
-            )
             Box(
-                Modifier.width((5.5f * unit).dp).height(animated.dp)
+                Modifier.width((5.5f * unit).dp).height(target.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(barColor)
             )
@@ -401,14 +408,16 @@ fun PulseBars(
 @Composable
 private fun BrandMark(compact: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(if (compact) 46.dp else 58.dp).clip(RoundedCornerShape(16.dp))
-                .background(Brush.linearGradient(listOf(Saffron, SaffronDeep))),
-            contentAlignment = Alignment.Center
-        ) { PulseBars(active = true, level = 0.72f) }
+        // The real SohBat logo inside the app, same asset as the launcher.
+        Image(
+            painter = painterResource(R.drawable.sohbat_logo),
+            contentDescription = "لوگوی صحبت",
+            modifier = Modifier.size(if (compact) 48.dp else 60.dp).clip(RoundedCornerShape(14.dp)),
+        )
         Spacer(Modifier.width(13.dp))
         Column {
-            Text("صحبت", style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium)
+            Text("صحبت", color = Bone,
+                style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium)
             Text("SohBat ۰٫۱", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -600,12 +609,15 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
 
 @Composable
 private fun SectionTitle(title: String, hint: String? = null, action: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
-            hint?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+    // Title and hint get the full width; actions sit on their own row so
+    // nothing is squeezed, clipped or wrapped mid-phrase on narrow phones.
+    Column(Modifier.fillMaxWidth()) {
+        Text(title, color = Bone, style = MaterialTheme.typography.titleLarge)
+        hint?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+        action?.let {
+            Spacer(Modifier.height(6.dp))
+            it()
         }
-        action?.invoke()
     }
 }
 
@@ -628,31 +640,38 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
 }
 
 @Composable
-private fun Avatar(name: String, speaking: Boolean = false, size: Int = 48, level: Float = 0f) {
-    val reduced = rememberReducedMotion()
-    val ring by animateColorAsState(if (speaking) Saffron else Stroke, tween(180), label = "avatarRing")
-    val smoothLevel by animateFloatAsState(level.coerceIn(0f, 1f), tween(140), label = "avatarLevel")
-    val scale by animateFloatAsState(
-        if (speaking && !reduced) 1f + smoothLevel * 0.10f else 1f,
-        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "avatarScale",
-    )
-    val haloAlpha by animateFloatAsState(
-        if (speaking) 0.14f + smoothLevel * 0.30f else 0f, tween(180), label = "avatarHalo"
-    )
-    Box(Modifier.size((size + 12).dp), contentAlignment = Alignment.Center) {
-        // Halo grows with the real voice level and vanishes when silent.
+private fun Avatar(
+    name: String, speaking: Boolean = false, size: Int = 48, level: Float = 0f,
+    userId: String? = null, refreshKey: Int = 0,
+) {
+    // Static ring only. Animated halo, scale and colour per avatar were a
+    // steady frame cost while anyone spoke; the ring still marks speaking.
+    // Cache is keyed by userId + avatarVersion, so a changed photo is a
+    // new cache entry and shows immediately.
+    var photo by remember(userId, refreshKey) {
+        mutableStateOf(userId?.let { AvatarStore.cached(it, refreshKey) })
+    }
+    LaunchedEffect(userId, refreshKey) {
+        if (userId != null) photo = AvatarStore.load(userId, refreshKey) ?: photo
+    }
+    Box(Modifier.size((size + 8).dp), contentAlignment = Alignment.Center) {
         Box(
-            Modifier.size(size.dp).scale(if (reduced) 1f else 1f + smoothLevel * 0.28f)
-                .clip(CircleShape).background(Saffron.copy(alpha = haloAlpha))
-        )
-        Box(
-            Modifier.size(size.dp).scale(scale).clip(CircleShape)
-                .background(Brush.linearGradient(listOf(SurfaceHigh, SurfaceC)))
-                .border(if (speaking) 2.5.dp else 2.dp, ring, CircleShape),
+            Modifier.size(size.dp).clip(CircleShape)
+                .background(SurfaceHigh)
+                .border(if (speaking) 2.5.dp else 2.dp, if (speaking) Saffron else Stroke, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Text(name.trim().take(1).ifBlank { "؟" }, style = MaterialTheme.typography.titleMedium, color = Bone)
+            val bitmap = photo
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "عکس پروفایل $name",
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(name.trim().take(1).ifBlank { "؟" }, style = MaterialTheme.typography.titleMedium, color = Bone)
+            }
         }
     }
 }
@@ -669,17 +688,7 @@ private fun QualityBadge(quality: String, compact: Boolean = false) {
         else -> Muted
     }
     val color by animateColorAsState(target, tween(if (reduced) 0 else 350), label = "qualityColor")
-    val warn = quality == "ضعیف" || quality == "قطع"
-    var pulse by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(warn, reduced) {
-        if (warn && !reduced) {
-            while (true) {
-                animate(0.55f, 1f, animationSpec = tween(750, easing = FastOutSlowInEasing)) { v, _ -> pulse = v }
-                animate(1f, 0.55f, animationSpec = tween(750, easing = FastOutSlowInEasing)) { v, _ -> pulse = v }
-            }
-        } else pulse = 1f
-    }
-    val dotAlpha = if (warn && !reduced) pulse else 1f
+    // No endless pulse loop: colour plus the Persian word carry the state.
     Row(
         Modifier.clip(RoundedCornerShape(999.dp))
             .background(color.copy(alpha = 0.13f))
@@ -688,13 +697,9 @@ private fun QualityBadge(quality: String, compact: Boolean = false) {
             .semantics { contentDescription = "کیفیت اتصال: $quality" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(color.copy(alpha = dotAlpha)))
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(6.dp))
-        AnimatedContent(quality, transitionSpec = {
-            fadeIn(tween(220)) togetherWith fadeOut(tween(140))
-        }, label = "qualityLabel") { label ->
-            Text(label, color = color, style = MaterialTheme.typography.bodySmall)
-        }
+        Text(quality, color = color, style = MaterialTheme.typography.bodySmall, maxLines = 1)
     }
 }
 
@@ -738,20 +743,9 @@ private fun HomeScreen(api: Api, user: User, micGranted: Boolean, onRequestMic: 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandMark(compact = true)
                 Spacer(Modifier.weight(1f))
-                val reducedMotion = rememberReducedMotion()
-                var refreshAngle by remember { mutableFloatStateOf(0f) }
-                LaunchedEffect(refreshing, reducedMotion) {
-                    if (refreshing && !reducedMotion) {
-                        while (true) {
-                            animate(0f, 360f, animationSpec = tween(900, easing = FastOutSlowInEasing)) { v, _ ->
-                                refreshAngle = v
-                            }
-                        }
-                    } else refreshAngle = 0f
-                }
                 IconButton(onClick = { refresh() }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "تازه‌سازی", tint = Muted,
-                        modifier = Modifier.rotate(if (refreshing && !reducedMotion) refreshAngle else 0f))
+                    Icon(Icons.Filled.Refresh, contentDescription = "تازه‌سازی",
+                        tint = if (refreshing) Saffron else Muted)
                 }
                 IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Settings, contentDescription = "تنظیمات", tint = Bone)
@@ -762,7 +756,8 @@ private fun HomeScreen(api: Api, user: User, micGranted: Boolean, onRequestMic: 
             Card(colors = CardDefaults.cardColors(containerColor = SurfaceC), shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.fillMaxWidth().border(1.dp, Stroke, RoundedCornerShape(22.dp))) {
                 Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(user.displayName, speaking = call.state == CallState.CONNECTED && !call.muted, size = 54)
+                    Avatar(user.displayName, speaking = call.state == CallState.CONNECTED && !call.muted, size = 54,
+                        userId = if (user.hasAvatar) user.id else null, refreshKey = user.avatarVersion)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(user.displayName, style = MaterialTheme.typography.titleLarge,
@@ -1026,22 +1021,12 @@ private fun CallPanel(call: CallUiState) {
             else -> Danger
         }, tween(300), label = "callState"
     )
-    // Speaking ring breathes only while someone is actually speaking, and
-    // its strength follows the loudest real voice level.
-    val reduced = rememberReducedMotion()
+    // Speaking border strength follows the loudest real voice level with
+    // one short tween. No breathing loop: it cost a frame every tick.
     val anyoneSpeaking = call.participants.any { it.speaking }
     val loudest = call.participants.maxOfOrNull { it.audioLevel } ?: 0f
-    val smoothLoudest by animateFloatAsState(loudest.coerceIn(0f, 1f), tween(140), label = "loudest")
-    var ringPulse by remember { mutableFloatStateOf(0.8f) }
-    LaunchedEffect(anyoneSpeaking, reduced) {
-        if (anyoneSpeaking && !reduced) {
-            while (true) {
-                animate(0.45f, 0.95f, animationSpec = tween(650, easing = FastOutSlowInEasing)) { v, _ -> ringPulse = v }
-                animate(0.95f, 0.45f, animationSpec = tween(650, easing = FastOutSlowInEasing)) { v, _ -> ringPulse = v }
-            }
-        } else ringPulse = 0.8f
-    }
-    val ringAlpha = if (reduced) 0.8f else ringPulse * (0.55f + smoothLoudest * 0.45f)
+    val smoothLoudest by animateFloatAsState(loudest.coerceIn(0f, 1f), tween(160), label = "loudest")
+    val ringAlpha = 0.55f + smoothLoudest * 0.45f
     val connecting = call.state == CallState.CONNECTING || call.state == CallState.RECONNECTING
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceHigh),
@@ -1105,7 +1090,7 @@ private fun CallPanel(call: CallUiState) {
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(p.name, speaking = p.speaking, size = 46, level = p.audioLevel)
+                        Avatar(p.name, speaking = p.speaking, size = 46, level = p.audioLevel, userId = p.identity)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.name + if (p.isLocal) " (تو)" else "",
@@ -1139,14 +1124,14 @@ private fun CallPanel(call: CallUiState) {
                 ) { CallManager.setMuted(!call.muted) }
                 CallControl(
                     icon = if (call.deafened) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
-                    label = if (call.deafened) "شنیدن صدا" else "قطع صدای بقیه",
+                    label = if (call.deafened) "شنیدن صدا" else "قطع صدا",
                     active = call.deafened, modifier = Modifier.weight(1f)
                 ) { CallManager.setDeafened(!call.deafened) }
                 val (hangupInteraction, hangupPress) = rememberPressScale()
                 Button(
                     onClick = { CallManager.leave() },
                     interactionSource = hangupInteraction,
-                    modifier = Modifier.weight(1f).height(62.dp).then(hangupPress),
+                    modifier = Modifier.weight(1f).height(68.dp).then(hangupPress),
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 6.dp)
@@ -1168,7 +1153,7 @@ private fun CallControl(icon: ImageVector, label: String, active: Boolean, modif
         if (active) Danger else Charcoal, tween(280), label = "callControlColor"
     )
     Button(
-        onClick = onClick, modifier = modifier.height(62.dp).then(pressModifier),
+        onClick = onClick, modifier = modifier.height(68.dp).then(pressModifier),
         interactionSource = interaction,
         shape = RoundedCornerShape(18.dp),
         colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = Bone),
@@ -1206,12 +1191,41 @@ private fun SettingsCard(title: String, index: Int = 0, content: @Composable () 
 }
 
 @Composable
-private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogout: () -> Unit) {
+private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Unit, onLogout: () -> Unit) {
     val context = LocalContext.current
-    var server by remember { mutableStateOf(prefs.server) }
-    var dark by remember { mutableStateOf(prefs.darkIcon) }
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var server by remember { mutableStateOf(runCatching { prefs.server }.getOrDefault("")) }
+    var dark by remember { mutableStateOf(runCatching { prefs.darkIcon }.getOrDefault(false)) }
     var logs by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf<String?>(null) }
+    var avatarBusy by remember { mutableStateOf(false) }
+    var avatarVersion by remember { mutableStateOf(user.avatarVersion) }
+    var hasAvatar by remember { mutableStateOf(user.hasAvatar) }
+    // Photo Picker: no storage permission needed on any Android version.
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            avatarBusy = true
+            scope.launch {
+                runCatching {
+                    val jpeg = AvatarCompressor.compress(context, uri)
+                    val version = api.uploadAvatar(jpeg)
+                    AvatarStore.putOwn(user.id, version, jpeg)
+                    version
+                }.onSuccess { version ->
+                    avatarVersion = version
+                    hasAvatar = true
+                    saved = "عکس پروفایل ذخیره شد."
+                }.onFailure {
+                    SohBatLog.log("avatar_pick_error", it.javaClass.simpleName)
+                    saved = it.message ?: "عکس پروفایل ذخیره نشد."
+                }
+                avatarBusy = false
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
             .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp),
@@ -1223,11 +1237,16 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
             }
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
-                Text("تنظیمات", style = MaterialTheme.typography.headlineMedium)
+                Text("تنظیمات", color = Bone, style = MaterialTheme.typography.headlineMedium)
                 Text("${user.displayName}، ${if (user.isAdmin) "ادمین سرور" else "عضو سرور"}",
-                    color = Muted, style = MaterialTheme.typography.bodySmall)
+                    color = Muted, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            BrandMark(compact = true)
+            Image(
+                painter = painterResource(R.drawable.sohbat_logo),
+                contentDescription = "لوگوی صحبت",
+                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp)),
+            )
         }
         saved?.let {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Teal.copy(alpha = 0.14f))
@@ -1238,7 +1257,59 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
                 Text(it, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        SettingsCard("سرور", index = 1) {
+        SettingsCard("عکس پروفایل", index = 1) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(user.displayName, size = 64,
+                    userId = if (hasAvatar) user.id else null, refreshKey = avatarVersion)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(user.displayName, color = Bone, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("عکس روی گوشی فشرده می‌شود و بعد به سرورت می‌رود.",
+                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    enabled = !avatarBusy,
+                    onClick = {
+                        runCatching {
+                            photoPicker.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }.onFailure {
+                            SohBatLog.log("avatar_picker_error", it.javaClass.simpleName)
+                            saved = "گالری باز نشد."
+                        }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron),
+                ) { Text(if (avatarBusy) "در حال ذخیره" else "انتخاب عکس") }
+                OutlinedButton(
+                    enabled = !avatarBusy,
+                    onClick = {
+                        avatarBusy = true
+                        scope.launch {
+                            runCatching {
+                                val version = api.deleteAvatar()
+                                AvatarStore.evict(user.id, avatarVersion)
+                                version
+                            }.onSuccess { version ->
+                                avatarVersion = version; hasAvatar = false
+                                saved = "عکس پروفایل حذف شد."
+                            }
+                                .onFailure { saved = it.message ?: "عکس حذف نشد." }
+                            avatarBusy = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("حذف عکس", color = Bone) }
+            }
+        }
+        SettingsCard("سرور", index = 2) {
             SohBatField(server, { server = it }, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
             Spacer(Modifier.height(13.dp))
             PrimaryButton("ذخیره سرور") {
@@ -1277,7 +1348,9 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Image(
-                            painter = painterResource(if (value) R.mipmap.ic_launcher_dark else R.mipmap.ic_launcher),
+                            // Drawable PNGs, not adaptive-icon mipmaps:
+                            // painterResource on an adaptive icon crashed settings.
+                            painter = painterResource(if (value) R.drawable.sohbat_logo_dark else R.drawable.sohbat_logo),
                             contentDescription = "آیکون $label",
                             modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp))
                         )
@@ -1295,12 +1368,23 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
         }
         SettingsCard("لاگ خطا", index = 4) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { logs = SohBatLog.read().ifBlank { "لاگی نیست." } },
-                    modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        logs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            SohBatLog.read()
+                        }.ifBlank { "لاگی نیست." }
+                    }
+                }, modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {
                     Text("نمایش لاگ", color = Bone)
                 }
+                OutlinedButton(onClick = {
+                    if (logs.isNotBlank()) clipboard.setText(AnnotatedString(logs))
+                    saved = "لاگ کپی شد."
+                }, modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {
+                    Text("کپی لاگ", color = Bone)
+                }
                 OutlinedButton(onClick = { SohBatLog.clear(); logs = "" },
-                    modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                    modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {
                     Text("پاک کردن", color = Bone)
                 }
             }
@@ -1331,13 +1415,15 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
 }
 
 private fun setAppIcon(context: android.content.Context, dark: Boolean) {
-    val pm = context.packageManager
-    val light = ComponentName(context, "ir.sohbat.app.MainActivityLight")
-    val darkC = ComponentName(context, "ir.sohbat.app.MainActivityDark")
-    // Enable target first so the launcher never has zero icons.
-    pm.setComponentEnabledSetting(if (dark) darkC else light,
-        PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
-    pm.setComponentEnabledSetting(if (dark) light else darkC,
-        PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
-    SohBatLog.log("icon_changed", "dark=$dark")
+    runCatching {
+        val pm = context.packageManager
+        val light = ComponentName(context, "ir.sohbat.app.MainActivityLight")
+        val darkC = ComponentName(context, "ir.sohbat.app.MainActivityDark")
+        // Enable target first so the launcher never has zero icons.
+        pm.setComponentEnabledSetting(if (dark) darkC else light,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+        pm.setComponentEnabledSetting(if (dark) light else darkC,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+        SohBatLog.log("icon_changed", "dark=$dark")
+    }.onFailure { SohBatLog.log("icon_change_error", it.javaClass.simpleName) }
 }
