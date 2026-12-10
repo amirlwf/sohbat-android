@@ -12,6 +12,7 @@ import io.livekit.android.RoomOptions
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
@@ -56,11 +57,11 @@ object AudioProfile {
         highPassFilter = true, typingNoiseDetection = true,
     )
     fun publish() = AudioTrackPublishDefaults(audioBitrate = MAX_BITRATE, dtx = true, red = true)
-    fun qualityLabel(q: Participant.ConnectionQuality): String = when (q) {
-        Participant.ConnectionQuality.EXCELLENT -> "عالی"
-        Participant.ConnectionQuality.GOOD -> "خوب"
-        Participant.ConnectionQuality.POOR -> "ضعیف"
-        Participant.ConnectionQuality.LOST -> "قطع"
+    fun qualityLabel(q: ConnectionQuality): String = when (q) {
+        ConnectionQuality.EXCELLENT -> "عالی"
+        ConnectionQuality.GOOD -> "خوب"
+        ConnectionQuality.POOR -> "ضعیف"
+        ConnectionQuality.LOST -> "قطع"
         else -> "نامشخص"
     }
 }
@@ -124,7 +125,7 @@ object CallManager {
     private fun observeEvents(r: Room) {
         eventJob?.cancel()
         eventJob = scope.launch {
-            r.events.collect { event ->
+            r.events.flow().collect { event ->
                 when (event) {
                     is RoomEvent.Reconnecting -> {
                         _ui.value = _ui.value.copy(state = CallState.RECONNECTING)
@@ -198,7 +199,7 @@ object CallManager {
         val r = room ?: return
         val volume = if (_ui.value.deafened) 0.0 else 1.0
         r.remoteParticipants.values.forEach { p ->
-            p.audioTrackPublications.values.forEach { pub ->
+            p.audioTrackPublications.forEach { pub ->
                 (pub.track as? RemoteAudioTrack)?.setVolume(volume)
             }
         }
