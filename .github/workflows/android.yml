@@ -18,7 +18,7 @@ jobs:
       - name: Test and build
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleDebug
+          set -o pipefail; ./gradlew testDebugUnitTest assembleDebug 2>&1 | tee /tmp/gradle.log || { grep -E '^(e:|FAILURE|What went wrong|Execution failed|.*error:)' -A3 /tmp/gradle.log | head -80 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: Check 16KB alignment
         run: |
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
