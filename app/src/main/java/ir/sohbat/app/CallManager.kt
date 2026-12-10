@@ -125,7 +125,7 @@ object CallManager {
     private fun observeEvents(r: Room) {
         eventJob?.cancel()
         eventJob = scope.launch {
-            r.events.flow.collect { event ->
+            r.events.events.collect { event ->
                 when (event) {
                     is RoomEvent.Reconnecting -> {
                         _ui.value = _ui.value.copy(state = CallState.RECONNECTING)
@@ -197,8 +197,13 @@ object CallManager {
 
     private fun applyDeafen() {
         val r = room ?: return
-        val volume = if (_ui.value.deafened) 0.0 else 1.0
-        r.remoteParticipants.values.forEach { p -> p.setVolume(volume) }
+        val ctx = appContext ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.adjustStreamVolume(
+            AudioManager.STREAM_VOICE_CALL,
+            if (_ui.value.deafened) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+            0,
+        )
     }
 
     fun leave() {
