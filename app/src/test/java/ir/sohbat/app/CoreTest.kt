@@ -6,13 +6,14 @@ import org.junit.Test
 
 class CoreTest {
     @Test fun serverAddsHttps() {
-        assertEquals("https://sohbat.dpdns.org", Prefs.normalizeServer("sohbat.dpdns.org/"))
+        assertEquals("https://voice.example.com", Prefs.normalizeServer("voice.example.com/"))
     }
     @Test fun serverKeepsScheme() {
         assertEquals("http://13.61.45.221:8080", Prefs.normalizeServer("http://13.61.45.221:8080/"))
     }
-    @Test fun serverEmptyFallsBack() {
-        assertEquals(Prefs.DEFAULT_SERVER, Prefs.normalizeServer("  "))
+    @Test fun serverEmptyStaysEmpty() {
+        assertEquals("", Prefs.DEFAULT_SERVER)
+        assertEquals("", Prefs.normalizeServer("  "))
     }
     @Test fun audioProfileWeakNetwork() {
         val pub = AudioProfile.publish()

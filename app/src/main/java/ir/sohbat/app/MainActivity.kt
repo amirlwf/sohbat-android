@@ -615,7 +615,7 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
                 PrimaryButton(
                     text = if (register) "ساخت حساب و ورود" else "ورود به صحبت",
                     busy = busy,
-                    enabled = username.isNotBlank() && password.isNotBlank() && (!register || displayName.isNotBlank()),
+                    enabled = server.isNotBlank() && username.isNotBlank() && password.isNotBlank() && (!register || displayName.isNotBlank()),
                 ) {
                     busy = true; error = null; prefs.server = server; server = prefs.server
                     scope.launch {

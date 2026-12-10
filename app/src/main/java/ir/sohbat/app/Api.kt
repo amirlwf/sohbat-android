@@ -32,11 +32,12 @@ class Prefs(context: Context) {
         get() = p.getBoolean("darkIcon", false)
         set(v) = p.edit().putBoolean("darkIcon", v).apply()
     companion object {
-        const val DEFAULT_SERVER = "https://sohbat.dpdns.org"
+        // No bundled server: each user enters their own server address.
+        const val DEFAULT_SERVER = ""
         fun normalizeServer(raw: String): String {
             var s = raw.trim().trimEnd('/')
             if (s.isNotEmpty() && !s.contains("://")) s = "https://$s"
-            return s.ifEmpty { DEFAULT_SERVER }
+            return s
         }
     }
 }
