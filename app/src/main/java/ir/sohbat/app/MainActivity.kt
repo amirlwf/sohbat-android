@@ -171,7 +171,7 @@ private val Charcoal = Color(0xFF14100D)
 private val CharcoalTop = Color(0xFF211912)
 private val SurfaceC = Color(0xFF261E17)
 private val SurfaceHigh = Color(0xFF32261B)
-private val Stroke = Color(0xFF453626)
+private val StrokeC = Color(0xFF453626)
 private val Bone = Color(0xFFF6EDDC)
 private val Muted = Color(0xFFC9B696)
 private val Saffron = Color(0xFFF5A623)
@@ -261,7 +261,7 @@ class MainActivity : ComponentActivity() {
                     background = Charcoal, onBackground = Bone,
                     surface = SurfaceC, onSurface = Bone,
                     surfaceVariant = SurfaceHigh, onSurfaceVariant = Muted,
-                    outline = Stroke, error = Danger,
+                    outline = StrokeC, error = Danger,
                 ),
                 typography = sohbatTypography(),
             ) {
@@ -494,7 +494,7 @@ private fun SohBatField(
             keyboardOptions = KeyboardOptions(keyboardType = keyboard),
             shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Saffron, unfocusedBorderColor = Stroke,
+                focusedBorderColor = Saffron, unfocusedBorderColor = StrokeC,
                 focusedLabelColor = Saffron, unfocusedLabelColor = Muted,
                 focusedContainerColor = SurfaceHigh, unfocusedContainerColor = SurfaceC,
                 cursorColor = Saffron,
@@ -583,7 +583,7 @@ private fun SettingToggle(title: String, hint: String, checked: Boolean, onChang
             colors = SwitchDefaults.colors(
                 checkedThumbColor = OnSaffron, checkedTrackColor = Saffron,
                 uncheckedThumbColor = Muted, uncheckedTrackColor = Charcoal,
-                uncheckedBorderColor = Stroke,
+                uncheckedBorderColor = StrokeC,
             ),
         )
     }
@@ -612,7 +612,7 @@ private fun AvatarCropDialog(
                 Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
-                val frameDp = min(min(maxWidth, maxHeight * 0.5f), 430.dp)
+                val frameDp = minOf(maxWidth, maxHeight * 0.5f, 430.dp)
                 val framePx = with(density) { frameDp.toPx() }
                 LaunchedEffect(bitmap, framePx) {
                     val current = transform
@@ -678,7 +678,7 @@ private fun AvatarCropDialog(
                         // Circular preview of exactly what the profile shows.
                         Box(
                             Modifier.size(58.dp).clip(CircleShape).background(CharcoalTop)
-                                .border(1.5.dp, Stroke, CircleShape)
+                                .border(1.5.dp, StrokeC, CircleShape)
                                 .semantics { contentDescription = "پیش‌نمایش دایره‌ای عکس پروفایل" }
                         ) {
                             Canvas(Modifier.fillMaxSize()) {
@@ -707,7 +707,7 @@ private fun AvatarCropDialog(
                                 enabled = !busy,
                                 colors = SliderDefaults.colors(
                                     thumbColor = Saffron, activeTrackColor = Saffron,
-                                    inactiveTrackColor = Stroke),
+                                    inactiveTrackColor = StrokeC),
                                 modifier = Modifier.heightIn(min = 48.dp)
                                     .semantics { contentDescription = "زوم عکس" },
                             )
@@ -783,7 +783,7 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
         Card(
             colors = CardDefaults.cardColors(containerColor = SurfaceC),
             shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, Stroke, RoundedCornerShape(24.dp))
+            modifier = Modifier.fillMaxWidth().border(1.dp, StrokeC, RoundedCornerShape(24.dp))
         ) {
             Column(Modifier.padding(20.dp)) {
                 // Segmented login/register switch: one clear choice, 48dp targets.
@@ -817,7 +817,7 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp)).background(Charcoal)
-                                .border(1.dp, Stroke, RoundedCornerShape(12.dp))
+                                .border(1.dp, StrokeC, RoundedCornerShape(12.dp))
                                 .clickable { server = recent }
                                 .padding(start = 12.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -918,7 +918,7 @@ private fun SectionTitle(title: String, hint: String? = null, action: (@Composab
 private fun EmptyState(icon: ImageVector, title: String, body: String) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(SurfaceC).border(1.dp, Stroke, RoundedCornerShape(20.dp))
+            .background(SurfaceC).border(1.dp, StrokeC, RoundedCornerShape(20.dp))
             .padding(horizontal = 22.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -969,7 +969,7 @@ private fun Avatar(
         Box(
             Modifier.size(size.dp).clip(CircleShape)
                 .background(SurfaceHigh)
-                .border(if (speaking) 2.5.dp else 2.dp, if (speaking) Saffron else Stroke, CircleShape),
+                .border(if (speaking) 2.5.dp else 2.dp, if (speaking) Saffron else StrokeC, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             val bitmap = photo
@@ -1087,7 +1087,7 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
         }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = SurfaceC), shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, Stroke, RoundedCornerShape(22.dp))) {
+                modifier = Modifier.fillMaxWidth().border(1.dp, StrokeC, RoundedCornerShape(22.dp))) {
                 Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                     LocalVoiceAvatar(user, call)
                     Spacer(Modifier.width(14.dp))
@@ -1179,7 +1179,7 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                 if (active) SurfaceHigh else SurfaceC, tween(300), label = "communityCard"
             )
             val cardBorder by animateColorAsState(
-                if (active) Saffron.copy(alpha = 0.65f) else Stroke, tween(300), label = "communityBorder"
+                if (active) Saffron.copy(alpha = 0.65f) else StrokeC, tween(300), label = "communityBorder"
             )
             Card(
                 colors = CardDefaults.cardColors(containerColor = cardColor),
@@ -1213,7 +1213,7 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 4.dp)
                                     .clip(RoundedCornerShape(16.dp)).background(Charcoal)
-                                    .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                                    .border(1.dp, StrokeC, RoundedCornerShape(16.dp))
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1491,7 +1491,7 @@ private fun CallPanel(prefs: Prefs, call: CallUiState) {
                         .background(if (holding) Saffron else Charcoal)
                         .border(
                             (1.5f + holdLevel * 2.5f).dp,
-                            if (holding) Saffron else Stroke, RoundedCornerShape(20.dp))
+                            if (holding) Saffron else StrokeC, RoundedCornerShape(20.dp))
                         .semantics { contentDescription = "دکمه صحبت؛ نگه دار و حرف بزن، رها کن تا میکروفون بسته شود" }
                         .pointerInput(call.deafened) {
                             detectTapGestures(onPress = {
@@ -1598,7 +1598,7 @@ private fun CallControl(
 private fun SettingsCard(title: String, index: Int = 0, content: @Composable () -> Unit) {
     EnterAnimation(index) {
         Card(colors = CardDefaults.cardColors(containerColor = SurfaceC), shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, Stroke, RoundedCornerShape(22.dp))) {
+            modifier = Modifier.fillMaxWidth().border(1.dp, StrokeC, RoundedCornerShape(22.dp))) {
             Column(Modifier.padding(19.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(13.dp))
@@ -1796,7 +1796,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                         if (selected) Saffron.copy(alpha = 0.14f) else Charcoal, tween(280), label = "iconTile"
                     )
                     val tileBorder by animateColorAsState(
-                        if (selected) Saffron else Stroke, tween(280), label = "iconTileBorder"
+                        if (selected) Saffron else StrokeC, tween(280), label = "iconTileBorder"
                     )
                     val tileScale by animateFloatAsState(
                         if (selected) 1f else 0.97f,
