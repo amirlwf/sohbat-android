@@ -17,7 +17,7 @@ Get the latest APK from [Releases](https://github.com/amirlwf/sohbat-android/rel
 ## How to connect
 
 1. Install and open the app; microphone permission is requested on entry.
-2. The default server is `https://sohbat.dpdns.org`, editable on the login
+2. The default server is آدرس سرور خودت, editable on the login
    screen or in settings.
 3. Register or sign in. The first account on a server becomes its admin.
 4. The admin creates communities and voice channels and shares invite codes;
