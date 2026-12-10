@@ -13,20 +13,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +55,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,6 +100,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,7 +108,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -118,6 +133,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // Warm night-room identity from DESIGN.md: charcoal ground, bone text,
@@ -136,6 +152,57 @@ private val SaffronDeep = Color(0xFFD97E06)
 private val OnSaffron = Color(0xFF2A1700)
 private val Teal = Color(0xFF4FB8A2)
 private val Danger = Color(0xFFE4572E)
+
+/** Motion serves state and touch feedback only (MOTION 2). When the system
+ *  animator scale is off, every entrance and loop below becomes instant. */
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+/** Staggered entrance for cards and list rows: fade, rise and a slight scale,
+ *  capped delay so long lists never feel slow. */
+@Composable
+private fun EnterAnimation(index: Int = 0, content: @Composable () -> Unit) {
+    val reduced = rememberReducedMotion()
+    var visible by remember { mutableStateOf(reduced) }
+    LaunchedEffect(Unit) {
+        if (!reduced) {
+            delay((index.coerceIn(0, 8) * 45).toLong())
+            visible = true
+        }
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduced) fadeIn(tween(0)) else
+            fadeIn(tween(320, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 5 } +
+                scaleIn(tween(360, easing = FastOutSlowInEasing), initialScale = 0.97f),
+        exit = fadeOut(tween(120)),
+    ) { content() }
+}
+
+/** Press compression for primary and call controls. Returns the interaction
+ *  source to hand to the button so press state is real, not simulated. */
+@Composable
+private fun rememberPressScale(): Pair<MutableInteractionSource, Modifier> {
+    val reduced = rememberReducedMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed && !reduced) 0.96f else 1f,
+        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "pressScale",
+    )
+    return interaction to Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+}
 
 private val Vazirmatn = FontFamily(
     Font(R.font.vazirmatn_regular, FontWeight.Normal),
@@ -229,7 +296,18 @@ private fun SohBatRoot() {
         )
     }
 
-    AnimatedContent(screen, transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(160)) }, label = "screen") { s ->
+    val reducedMotion = rememberReducedMotion()
+    AnimatedContent(
+        screen,
+        transitionSpec = {
+            if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+            else (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(tween(340, easing = FastOutSlowInEasing)) { -it / 7 } +
+                scaleIn(tween(340, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
+                (fadeOut(tween(180)) + slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 9 })
+        },
+        label = "screen",
+    ) { s ->
         when {
             loading -> LoadingState()
             s == Screen.AUTH || user == null -> AuthScreen(prefs, api) { u -> user = u; screen = Screen.HOME }
@@ -258,19 +336,63 @@ private fun LoadingState() {
 /** The identity motif: uneven voice-pulse bars. Motion only mirrors real
  *  speaking level or a live state, never decoration on a loop. */
 @Composable
-fun PulseBars(active: Boolean, level: Float, modifier: Modifier = Modifier, big: Boolean = false) {
+fun PulseBars(
+    active: Boolean, level: Float, modifier: Modifier = Modifier, big: Boolean = false,
+    connecting: Boolean = false,
+) {
+    val reduced = rememberReducedMotion()
     val heights = listOf(12, 26, 40, 20, 31)
     val unit = if (big) 1.5f else 1f
-    Row(modifier.semantics { contentDescription = if (active) "صدا فعال است" else "صدا ساکت است" },
+    // Smooth the real audio level so bars glide instead of jittering.
+    val smoothLevel by animateFloatAsState(
+        level.coerceIn(0f, 1f), tween(if (reduced) 0 else 140), label = "smoothLevel"
+    )
+    // A travelling wave only while genuinely connecting or reconnecting.
+    // The loop stops entirely otherwise, so idle screens cost no frames.
+    var phase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(connecting, reduced) {
+        if (connecting && !reduced) {
+            while (true) {
+                animate(0f, 1f, animationSpec = tween(900, easing = FastOutSlowInEasing)) { value, _ ->
+                    phase = value
+                }
+            }
+        } else phase = 0f
+    }
+    val barColor by animateColorAsState(
+        if (active || connecting) Saffron else Muted.copy(alpha = 0.55f),
+        tween(if (reduced) 0 else 220), label = "barColor",
+    )
+    Row(modifier.semantics {
+            contentDescription = when {
+                connecting -> "در حال اتصال"
+                active -> "صدا فعال است"
+                else -> "صدا ساکت است"
+            }
+        },
         horizontalArrangement = Arrangement.spacedBy((4 * unit).dp),
         verticalAlignment = Alignment.CenterVertically) {
         heights.forEachIndexed { i, h ->
-            val target = if (active) (h * unit * (0.45f + level.coerceIn(0f, 1f) * 0.95f)) else 9f * unit
-            val animated by animateFloatAsState(target, tween(170), label = "bar$i")
+            val wave = if (connecting && !reduced) {
+                val distance = kotlin.math.abs(phase * 5f - i)
+                (1f - (distance / 2.5f).coerceIn(0f, 1f)) * 0.75f + 0.25f
+            } else 1f
+            val target = when {
+                connecting -> h * unit * wave
+                active -> h * unit * (0.45f + smoothLevel * 0.95f)
+                else -> 9f * unit
+            }
+            val animated by animateFloatAsState(
+                target,
+                if (reduced) tween(0) else spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "bar$i",
+            )
             Box(
                 Modifier.width((5.5f * unit).dp).height(animated.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (active) Saffron else Muted.copy(alpha = 0.55f))
+                    .background(barColor)
             )
         }
     }
@@ -321,18 +443,31 @@ private fun SohBatField(
 
 @Composable
 private fun PrimaryButton(text: String, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
+    val (interaction, pressModifier) = rememberPressScale()
     Button(
         onClick = onClick, enabled = enabled && !busy,
+        interactionSource = interaction,
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron,
             disabledContainerColor = SurfaceHigh, disabledContentColor = Muted),
-        modifier = Modifier.fillMaxWidth().height(56.dp),
+        modifier = Modifier.fillMaxWidth().height(56.dp).then(pressModifier),
     ) {
-        if (busy) {
-            CircularProgressIndicator(color = OnSaffron, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-            Spacer(Modifier.width(10.dp))
+        AnimatedVisibility(
+            visible = busy,
+            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.6f),
+            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.6f),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = OnSaffron, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                Spacer(Modifier.width(10.dp))
+            }
         }
-        Text(text, style = MaterialTheme.typography.labelLarge)
+        AnimatedContent(text, transitionSpec = {
+            (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 3 })
+        }, label = "primaryLabel") { label ->
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
     }
 }
 
@@ -366,14 +501,19 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
             .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 26.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        BrandMark()
+        EnterAnimation(0) { BrandMark() }
         Spacer(Modifier.height(16.dp))
-        Text("صدای جمع‌تان، بدون دردسر.", style = MaterialTheme.typography.displaySmall)
-        Spacer(Modifier.height(8.dp))
-        Text("وارد سرور صحبت شو، کانال صدا را انتخاب کن و با رفیق‌ها حرف بزن. تماس وقتی از اپ بیرون می‌روی هم برقرار می‌ماند.",
-            color = Muted, style = MaterialTheme.typography.bodyLarge)
+        EnterAnimation(1) {
+            Column {
+                Text("صدای جمع‌تان، بدون دردسر.", style = MaterialTheme.typography.displaySmall)
+                Spacer(Modifier.height(8.dp))
+                Text("وارد سرور صحبت شو، کانال صدا را انتخاب کن و با رفیق‌ها حرف بزن. تماس وقتی از اپ بیرون می‌روی هم برقرار می‌ماند.",
+                    color = Muted, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
         Spacer(Modifier.height(26.dp))
 
+        EnterAnimation(2) {
         Card(
             colors = CardDefaults.cardColors(containerColor = SurfaceC),
             shape = RoundedCornerShape(24.dp),
@@ -387,9 +527,17 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
                 ) {
                     listOf(false to "ورود", true to "ساخت حساب").forEach { (value, label) ->
                         val selected = register == value
+                        val segmentColor by animateColorAsState(
+                            if (selected) Saffron else Color.Transparent, tween(240), label = "segment"
+                        )
+                        val segmentScale by animateFloatAsState(
+                            if (selected) 1f else 0.97f,
+                            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "segmentScale",
+                        )
                         Box(
-                            Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) Saffron else Color.Transparent)
+                            Modifier.weight(1f).height(48.dp).scale(segmentScale).clip(RoundedCornerShape(11.dp))
+                                .background(segmentColor)
                                 .clickable { register = value; error = null },
                             contentAlignment = Alignment.Center
                         ) {
@@ -401,15 +549,30 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
                 Spacer(Modifier.height(18.dp))
                 SohBatField(server, { server = it }, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
                 Spacer(Modifier.height(12.dp))
-                if (register) {
-                    SohBatField(displayName, { displayName = it }, "نام نمایشی", Icons.Filled.Person)
-                    Spacer(Modifier.height(12.dp))
+                AnimatedVisibility(
+                    visible = register,
+                    enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(240)),
+                    exit = shrinkVertically(tween(220, easing = FastOutSlowInEasing)) + fadeOut(tween(160)),
+                ) {
+                    Column {
+                        SohBatField(displayName, { displayName = it }, "نام نمایشی", Icons.Filled.Person)
+                        Spacer(Modifier.height(12.dp))
+                    }
                 }
                 SohBatField(username, { username = it }, "نام کاربری", Icons.Filled.Person, ltr = true)
                 Spacer(Modifier.height(12.dp))
                 SohBatField(password, { password = it }, "رمز عبور", Icons.Filled.Settings,
                     password = true, keyboard = KeyboardType.Password)
-                error?.let { Spacer(Modifier.height(14.dp)); ErrorNote(it) }
+                AnimatedVisibility(
+                    visible = error != null,
+                    enter = expandVertically(tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(14.dp))
+                        error?.let { ErrorNote(it) }
+                    }
+                }
                 Spacer(Modifier.height(20.dp))
                 PrimaryButton(
                     text = if (register) "ساخت حساب و ورود" else "ورود به صحبت",
@@ -426,6 +589,7 @@ private fun AuthScreen(prefs: Prefs, api: Api, onDone: (User) -> Unit) {
                     }
                 }
             }
+        }
         }
         Spacer(Modifier.height(16.dp))
         Text("اولین حساب روی هر سرور، ادمین آن سرور می‌شود.",
@@ -464,16 +628,73 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
 }
 
 @Composable
-private fun Avatar(name: String, speaking: Boolean = false, size: Int = 48) {
-    val ring by animateColorAsState(if (speaking) Saffron else Stroke, tween(160), label = "avatarRing")
-    val scale by animateFloatAsState(if (speaking) 1.07f else 1f, tween(160), label = "avatarScale")
-    Box(
-        Modifier.size(size.dp).scale(scale).clip(CircleShape)
-            .background(Brush.linearGradient(listOf(SurfaceHigh, SurfaceC)))
-            .border(2.dp, ring, CircleShape),
-        contentAlignment = Alignment.Center
+private fun Avatar(name: String, speaking: Boolean = false, size: Int = 48, level: Float = 0f) {
+    val reduced = rememberReducedMotion()
+    val ring by animateColorAsState(if (speaking) Saffron else Stroke, tween(180), label = "avatarRing")
+    val smoothLevel by animateFloatAsState(level.coerceIn(0f, 1f), tween(140), label = "avatarLevel")
+    val scale by animateFloatAsState(
+        if (speaking && !reduced) 1f + smoothLevel * 0.10f else 1f,
+        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "avatarScale",
+    )
+    val haloAlpha by animateFloatAsState(
+        if (speaking) 0.14f + smoothLevel * 0.30f else 0f, tween(180), label = "avatarHalo"
+    )
+    Box(Modifier.size((size + 12).dp), contentAlignment = Alignment.Center) {
+        // Halo grows with the real voice level and vanishes when silent.
+        Box(
+            Modifier.size(size.dp).scale(if (reduced) 1f else 1f + smoothLevel * 0.28f)
+                .clip(CircleShape).background(Saffron.copy(alpha = haloAlpha))
+        )
+        Box(
+            Modifier.size(size.dp).scale(scale).clip(CircleShape)
+                .background(Brush.linearGradient(listOf(SurfaceHigh, SurfaceC)))
+                .border(if (speaking) 2.5.dp else 2.dp, ring, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(name.trim().take(1).ifBlank { "؟" }, style = MaterialTheme.typography.titleMedium, color = Bone)
+        }
+    }
+}
+
+/** Real LiveKit connection quality as colour plus Persian label, never
+ *  colour alone and never an invented number. */
+@Composable
+private fun QualityBadge(quality: String, compact: Boolean = false) {
+    val reduced = rememberReducedMotion()
+    val target = when (quality) {
+        "عالی", "خوب" -> Teal
+        "ضعیف" -> Saffron
+        "قطع" -> Danger
+        else -> Muted
+    }
+    val color by animateColorAsState(target, tween(if (reduced) 0 else 350), label = "qualityColor")
+    val warn = quality == "ضعیف" || quality == "قطع"
+    var pulse by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(warn, reduced) {
+        if (warn && !reduced) {
+            while (true) {
+                animate(0.55f, 1f, animationSpec = tween(750, easing = FastOutSlowInEasing)) { v, _ -> pulse = v }
+                animate(1f, 0.55f, animationSpec = tween(750, easing = FastOutSlowInEasing)) { v, _ -> pulse = v }
+            }
+        } else pulse = 1f
+    }
+    val dotAlpha = if (warn && !reduced) pulse else 1f
+    Row(
+        Modifier.clip(RoundedCornerShape(999.dp))
+            .background(color.copy(alpha = 0.13f))
+            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 4.dp)
+            .semantics { contentDescription = "کیفیت اتصال: $quality" },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(name.trim().take(1).ifBlank { "؟" }, style = MaterialTheme.typography.titleMedium, color = Bone)
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color.copy(alpha = dotAlpha)))
+        Spacer(Modifier.width(6.dp))
+        AnimatedContent(quality, transitionSpec = {
+            fadeIn(tween(220)) togetherWith fadeOut(tween(140))
+        }, label = "qualityLabel") { label ->
+            Text(label, color = color, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
@@ -517,8 +738,20 @@ private fun HomeScreen(api: Api, user: User, micGranted: Boolean, onRequestMic: 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandMark(compact = true)
                 Spacer(Modifier.weight(1f))
+                val reducedMotion = rememberReducedMotion()
+                var refreshAngle by remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(refreshing, reducedMotion) {
+                    if (refreshing && !reducedMotion) {
+                        while (true) {
+                            animate(0f, 360f, animationSpec = tween(900, easing = FastOutSlowInEasing)) { v, _ ->
+                                refreshAngle = v
+                            }
+                        }
+                    } else refreshAngle = 0f
+                }
                 IconButton(onClick = { refresh() }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "تازه‌سازی", tint = Muted)
+                    Icon(Icons.Filled.Refresh, contentDescription = "تازه‌سازی", tint = Muted,
+                        modifier = Modifier.rotate(if (refreshing && !reducedMotion) refreshAngle else 0f))
                 }
                 IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Settings, contentDescription = "تنظیمات", tint = Bone)
@@ -613,13 +846,20 @@ private fun HomeScreen(api: Api, user: User, micGranted: Boolean, onRequestMic: 
                     else "کد دعوت را از ادمین بگیر و با دکمه عضویت با کد وارد شو.")
             }
         }
-        items(communities, key = { it.id }) { c ->
+        itemsIndexed(communities, key = { _, c -> c.id }) { index, c ->
             val active = c.id == selected?.id
+            EnterAnimation(index + 2) {
+            val cardColor by animateColorAsState(
+                if (active) SurfaceHigh else SurfaceC, tween(300), label = "communityCard"
+            )
+            val cardBorder by animateColorAsState(
+                if (active) Saffron.copy(alpha = 0.65f) else Stroke, tween(300), label = "communityBorder"
+            )
             Card(
-                colors = CardDefaults.cardColors(containerColor = if (active) SurfaceHigh else SurfaceC),
+                colors = CardDefaults.cardColors(containerColor = cardColor),
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.fillMaxWidth()
-                    .border(1.dp, if (active) Saffron.copy(alpha = 0.65f) else Stroke, RoundedCornerShape(22.dp))
+                    .border(1.dp, cardBorder, RoundedCornerShape(22.dp))
                     .clickable { selected = c }
             ) {
                 Column(Modifier.padding(18.dp)) {
@@ -709,6 +949,7 @@ private fun HomeScreen(api: Api, user: User, micGranted: Boolean, onRequestMic: 
                     }
                 }
             }
+            }
         }
     }
 
@@ -785,13 +1026,23 @@ private fun CallPanel(call: CallUiState) {
             else -> Danger
         }, tween(300), label = "callState"
     )
-    // Speaking ring breathes only while someone is actually speaking.
+    // Speaking ring breathes only while someone is actually speaking, and
+    // its strength follows the loudest real voice level.
+    val reduced = rememberReducedMotion()
     val anyoneSpeaking = call.participants.any { it.speaking }
-    val transition = rememberInfiniteTransition(label = "speakingRing")
-    val ringAlpha by transition.animateFloat(
-        initialValue = 0.35f, targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "ringAlpha"
-    )
+    val loudest = call.participants.maxOfOrNull { it.audioLevel } ?: 0f
+    val smoothLoudest by animateFloatAsState(loudest.coerceIn(0f, 1f), tween(140), label = "loudest")
+    var ringPulse by remember { mutableFloatStateOf(0.8f) }
+    LaunchedEffect(anyoneSpeaking, reduced) {
+        if (anyoneSpeaking && !reduced) {
+            while (true) {
+                animate(0.45f, 0.95f, animationSpec = tween(650, easing = FastOutSlowInEasing)) { v, _ -> ringPulse = v }
+                animate(0.95f, 0.45f, animationSpec = tween(650, easing = FastOutSlowInEasing)) { v, _ -> ringPulse = v }
+            }
+        } else ringPulse = 0.8f
+    }
+    val ringAlpha = if (reduced) 0.8f else ringPulse * (0.55f + smoothLoudest * 0.45f)
+    val connecting = call.state == CallState.CONNECTING || call.state == CallState.RECONNECTING
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceHigh),
         shape = RoundedCornerShape(26.dp),
@@ -805,8 +1056,11 @@ private fun CallPanel(call: CallUiState) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(56.dp).clip(CircleShape).background(Charcoal),
                     contentAlignment = Alignment.Center) {
-                    PulseBars(active = call.state == CallState.CONNECTED,
-                        level = call.participants.maxOfOrNull { it.audioLevel } ?: 0f)
+                    PulseBars(
+                        active = call.state == CallState.CONNECTED,
+                        level = loudest,
+                        connecting = connecting,
+                    )
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
@@ -815,31 +1069,43 @@ private fun CallPanel(call: CallUiState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(stateColor))
                         Spacer(Modifier.width(7.dp))
-                        Text(stateText, color = stateColor, style = MaterialTheme.typography.bodySmall)
+                        AnimatedContent(stateText, transitionSpec = {
+                            (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 3 }) togetherWith
+                                (fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 3 })
+                        }, label = "callStateText") { label ->
+                            Text(label, color = stateColor, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("کیفیت", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    Text(call.quality, style = MaterialTheme.typography.labelLarge,
-                        color = if (call.quality == "ضعیف" || call.quality == "قطع") Saffron else Teal)
-                }
+                QualityBadge(call.quality, compact = true)
             }
-            if (call.quality == "ضعیف" || call.quality == "قطع") {
-                Spacer(Modifier.height(12.dp))
-                Text("شبکه ضعیف است؛ صدا با بیت‌ریت کمتر و جبران خطا ادامه پیدا می‌کند.",
-                    color = Saffron, style = MaterialTheme.typography.bodySmall)
+            AnimatedVisibility(
+                visible = call.quality == "ضعیف" || call.quality == "قطع",
+                enter = expandVertically(tween(280, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
+                exit = shrinkVertically(tween(220)) + fadeOut(tween(150)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(12.dp))
+                    Text("شبکه ضعیف است؛ صدا با بیت‌ریت کمتر و جبران خطا ادامه پیدا می‌کند.",
+                        color = Saffron, style = MaterialTheme.typography.bodySmall)
+                }
             }
             if (call.participants.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
-                call.participants.forEach { p ->
+                call.participants.forEachIndexed { index, p ->
+                    val rowColor by animateColorAsState(
+                        if (p.speaking) Saffron.copy(alpha = 0.10f) else Color.Transparent,
+                        tween(240), label = "participantRow",
+                    )
+                    EnterAnimation(index) {
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 5.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (p.speaking) Saffron.copy(alpha = 0.10f) else Color.Transparent)
+                            .background(rowColor)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(p.name, speaking = p.speaking, size = 46)
+                        Avatar(p.name, speaking = p.speaking, size = 46, level = p.audioLevel)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.name + if (p.isLocal) " (تو)" else "",
@@ -849,9 +1115,18 @@ private fun CallPanel(call: CallUiState) {
                                 color = if (p.speaking) Saffron else Muted,
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        if (p.speaking) PulseBars(active = true, level = p.audioLevel)
-                        Spacer(Modifier.width(10.dp))
-                        Text(p.quality, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        AnimatedVisibility(
+                            visible = p.speaking,
+                            enter = fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.7f),
+                            exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.7f),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PulseBars(active = true, level = p.audioLevel)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                        }
+                        QualityBadge(p.quality, compact = true)
+                    }
                     }
                 }
             }
@@ -867,9 +1142,11 @@ private fun CallPanel(call: CallUiState) {
                     label = if (call.deafened) "شنیدن صدا" else "قطع صدای بقیه",
                     active = call.deafened, modifier = Modifier.weight(1f)
                 ) { CallManager.setDeafened(!call.deafened) }
+                val (hangupInteraction, hangupPress) = rememberPressScale()
                 Button(
                     onClick = { CallManager.leave() },
-                    modifier = Modifier.weight(1f).height(62.dp),
+                    interactionSource = hangupInteraction,
+                    modifier = Modifier.weight(1f).height(62.dp).then(hangupPress),
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 6.dp)
@@ -886,30 +1163,44 @@ private fun CallPanel(call: CallUiState) {
 
 @Composable
 private fun CallControl(icon: ImageVector, label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val (interaction, pressModifier) = rememberPressScale()
+    val container by animateColorAsState(
+        if (active) Danger else Charcoal, tween(280), label = "callControlColor"
+    )
     Button(
-        onClick = onClick, modifier = modifier.height(62.dp),
+        onClick = onClick, modifier = modifier.height(62.dp).then(pressModifier),
+        interactionSource = interaction,
         shape = RoundedCornerShape(18.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (active) Danger else Charcoal,
-            contentColor = Bone
-        ),
+        colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = Bone),
         contentPadding = PaddingValues(horizontal = 6.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            AnimatedContent(icon, transitionSpec = {
+                (fadeIn(tween(200)) + scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.6f)) togetherWith
+                    (fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.6f))
+            }, label = "callControlIcon") { current ->
+                Icon(current, contentDescription = null, modifier = Modifier.size(22.dp))
+            }
+            AnimatedContent(label, transitionSpec = {
+                (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                    (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 3 })
+            }, label = "callControlLabel") { current ->
+                Text(current, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
         }
     }
 }
 
 @Composable
-private fun SettingsCard(title: String, content: @Composable () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = SurfaceC), shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth().border(1.dp, Stroke, RoundedCornerShape(22.dp))) {
-        Column(Modifier.padding(19.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(13.dp))
-            content()
+private fun SettingsCard(title: String, index: Int = 0, content: @Composable () -> Unit) {
+    EnterAnimation(index) {
+        Card(colors = CardDefaults.cardColors(containerColor = SurfaceC), shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Stroke, RoundedCornerShape(22.dp))) {
+            Column(Modifier.padding(19.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(13.dp))
+                content()
+            }
         }
     }
 }
@@ -947,7 +1238,7 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
                 Text(it, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        SettingsCard("سرور") {
+        SettingsCard("سرور", index = 1) {
             SohBatField(server, { server = it }, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
             Spacer(Modifier.height(13.dp))
             PrimaryButton("ذخیره سرور") {
@@ -957,16 +1248,27 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
                 if (changed) onLogout()
             }
         }
-        SettingsCard("آیکون برنامه") {
+        SettingsCard("آیکون برنامه", index = 2) {
             Text("آیکونی که بیرون اپ روی گوشی دیده می‌شود.", color = Muted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 listOf(false to "روشن", true to "تیره").forEach { (value, label) ->
                     val selected = dark == value
+                    val tileColor by animateColorAsState(
+                        if (selected) Saffron.copy(alpha = 0.14f) else Charcoal, tween(280), label = "iconTile"
+                    )
+                    val tileBorder by animateColorAsState(
+                        if (selected) Saffron else Stroke, tween(280), label = "iconTileBorder"
+                    )
+                    val tileScale by animateFloatAsState(
+                        if (selected) 1f else 0.97f,
+                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                        label = "iconTileScale",
+                    )
                     Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                            .background(if (selected) Saffron.copy(alpha = 0.14f) else Charcoal)
-                            .border(1.5.dp, if (selected) Saffron else Stroke, RoundedCornerShape(18.dp))
+                        Modifier.weight(1f).scale(tileScale).clip(RoundedCornerShape(18.dp))
+                            .background(tileColor)
+                            .border(1.5.dp, tileBorder, RoundedCornerShape(18.dp))
                             .clickable {
                                 dark = value; prefs.darkIcon = value; setAppIcon(context, value)
                                 saved = "آیکون $label انتخاب شد."
@@ -987,11 +1289,11 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
                 }
             }
         }
-        SettingsCard("تماس در پس‌زمینه") {
+        SettingsCard("تماس در پس‌زمینه", index = 3) {
             Text("اگر روی گوشی سامسونگ یا شیائومی تماس در پس‌زمینه قطع شد، در تنظیمات باتری گوشی مصرف باتری صحبت را روی «بدون محدودیت» بگذار.",
                 color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
-        SettingsCard("لاگ خطا") {
+        SettingsCard("لاگ خطا", index = 4) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { logs = SohBatLog.read().ifBlank { "لاگی نیست." } },
                     modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
@@ -1002,12 +1304,18 @@ private fun SettingsScreen(prefs: Prefs, user: User, onBack: () -> Unit, onLogou
                     Text("پاک کردن", color = Bone)
                 }
             }
-            if (logs.isNotBlank()) {
-                Spacer(Modifier.height(12.dp))
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Text(logs, fontSize = 11.sp, lineHeight = 17.sp, color = Muted,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(Charcoal).padding(13.dp))
+            AnimatedVisibility(
+                visible = logs.isNotBlank(),
+                enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
+                exit = shrinkVertically(tween(220)) + fadeOut(tween(150)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(12.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(logs, fontSize = 11.sp, lineHeight = 17.sp, color = Muted,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(Charcoal).padding(13.dp))
+                    }
                 }
             }
         }
