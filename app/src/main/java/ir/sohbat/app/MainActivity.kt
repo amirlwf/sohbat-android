@@ -501,15 +501,12 @@ private fun SohBatFieldContent(
     value: String, onChange: (String) -> Unit, label: String,
     icon: ImageVector, password: Boolean, keyboard: KeyboardType,
 ) {
-    val colors = remember {
-        // Colours are constant; rebuilding them per keystroke was waste.
-        OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Saffron, unfocusedBorderColor = StrokeC,
-            focusedLabelColor = Saffron, unfocusedLabelColor = Muted,
-            focusedContainerColor = SurfaceHigh, unfocusedContainerColor = SurfaceC,
-            cursorColor = Saffron,
-        )
-    }
+    val colors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Saffron, unfocusedBorderColor = StrokeC,
+        focusedLabelColor = Saffron, unfocusedLabelColor = Muted,
+        focusedContainerColor = SurfaceHigh, unfocusedContainerColor = SurfaceC,
+        cursorColor = Saffron,
+    )
     val transformation = remember(password) {
         if (password) PasswordVisualTransformation()
         else androidx.compose.ui.text.input.VisualTransformation.None
@@ -1886,7 +1883,7 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
             PrimaryButton("ذخیره سرور") {
                 val changed = Prefs.normalizeServer(server) != prefs.server
                 prefs.server = server; server = prefs.server
-                prefs.rememberServer(serverState.value)
+                prefs.rememberServer(server)
                 status = (if (changed) "سرور عوض شد؛ دوباره وارد شو." else "ذخیره شد.") to false
                 if (changed) onLogout()
             }
