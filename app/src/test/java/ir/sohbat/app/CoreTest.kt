@@ -27,4 +27,10 @@ class CoreTest {
     @Test fun callStateStartsIdle() {
         assertEquals(CallState.IDLE, CallUiState().state)
     }
+    @Test fun callUiDefaultsAreHonest() {
+        val ui = CallUiState()
+        assertTrue(ui.participants.isEmpty())
+        assertEquals("نامشخص", ui.quality)
+        assertTrue(!ui.muted && !ui.deafened)
+    }
 }
