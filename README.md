@@ -1,42 +1,66 @@
-# SohBat Android (native)
+[English](README.en.md)
 
-Native Android client for SohBat, independent from the desktop app.
-Kotlin + Jetpack Compose + LiveKit Android SDK (`io.livekit:livekit-android`).
+<p align="center"><img src="assets/logo.png" alt="SohBat" width="520"></p>
 
-- Default server: `https://sohbat.dpdns.org` (editable in login/settings)
-- Voice runs in a microphone foreground service, so leaving the app,
-  opening a game, or turning the screen off keeps the call alive as far as
-  the system allows. A persistent Persian notification can hang up.
-- Weak-network audio: Opus speech profile, 48 kbps ceiling, DTX and RED on,
-  echo cancellation, noise suppression and auto gain control. This reduces
-  audible packet loss; it cannot remove it completely.
-- First account on a server is admin; only admins create communities,
-  channels and invites.
-- Light launcher icon by default, dark icon selectable in settings.
-  Installed name: SohBat. Version 0.1, targetSdk 36, minSdk 26.
+# صحبت | SohBat — اندروید
 
-## Build
+نسخه اندروید **صحبت**؛ اپ ارتباط صوتی برای گیم، با رابط فارسی و راست‌چین.
+این نسخه کاملاً نیتیو است (Kotlin + Jetpack Compose) و WebView ندارد، تا تماس
+وقتی از اپ بیرون می‌روی، بازی دیگری باز می‌کنی یا صفحه خاموش می‌شود، برقرار بماند.
+
+**نسخه 0.1** · نام نصب: `SohBat` · اندروید 8 به بالا
+
+## دانلود
+
+آخرین APK از بخش [Releases](https://github.com/amirlwf/sohbat-android/releases)
+قابل دانلود است.
+
+## چطور وصل می‌شوم؟
+
+1. اپ را نصب و باز کن؛ همان اول اجازه میکروفون خواسته می‌شود.
+2. آدرس سرور به‌صورت پیش‌فرض `https://sohbat.dpdns.org` است و در صفحه ورود
+   یا تنظیمات قابل تغییر است.
+3. ثبت‌نام یا وارد شو. اولین حساب هر سرور، ادمین آن سرور می‌شود.
+4. ادمین جمع و کانال صوتی می‌سازد و کد دعوت می‌دهد؛ بقیه با کد دعوت عضو می‌شوند.
+5. وارد کانال صوتی شو و صحبت کن. با بیرون رفتن از اپ، تماس قطع نمی‌شود؛
+   از اعلان ثابت هم می‌توانی تماس را قطع کنی.
+
+فقط ادمین می‌تواند جمع، کانال و دعوت بسازد و نقش کاربران را مدیریت کند.
+کاربر عادی با دعوت عضو می‌شود و در کانال‌ها صحبت می‌کند.
+
+## کیفیت صدا و اینترنت ضعیف
+
+- کدک Opus با سقف 48kbps مخصوص صدای انسان
+- DTX و RED روشن، تا اثر شنیداری پکت‌های گمشده کمتر شود
+- حذف پژواک، حذف نویز و تنظیم خودکار صدا
+- اتصال مجدد خودکار و نمایش کیفیت واقعی اتصال
+- سرویس تماس (Foreground Service) قبل از اتصال فعال می‌شود تا اندروید
+  تماس را در پس‌زمینه نکشد
+
+کیفیت نهایی به اینترنت و فاصله تا سرور بستگی دارد؛ RED پکت‌لاس را کامل
+حذف نمی‌کند، فقط صدا را تمیزتر نگه می‌دارد.
+
+## امکانات
+
+- ورود و ثبت‌نام، جمع‌ها، کانال‌های صوتی و متنی
+- مدیریت ادمین: ساخت جمع/کانال/دعوت و مدیریت نقش‌ها
+- انیمیشن صحبت‌کردن و موج صدا، حالت‌های اتصال و اتصال مجدد
+- بی‌صدا کردن میکروفون و قطع شنیدن (Deafen)
+- آیکون روشن پیش‌فرض بیرون اپ؛ آیکون تیره در تنظیمات قابل انتخاب است
+- لاگ هوشمند خطاها روی خود گوشی، بدون ذخیره رمز یا توکن
+
+## ساخت از سورس
 
 ```bash
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_HOME=/path/to/android-sdk
-./gradlew assembleDebug
-./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-Release APK with the fixed SohBat signing key:
+سازگاری دستگاه‌ها و خطاهای رایج در [COMPATIBILITY.md](COMPATIBILITY.md)
+نوشته شده است.
 
-```bash
-export SOHBAT_KEYSTORE=/path/to/sohbat-release.jks
-export SOHBAT_KEYSTORE_PASSWORD=...
-export SOHBAT_KEY_ALIAS=sohbat
-./gradlew assembleRelease
-# then zipalign -P 16 and apksigner verify before publishing
-```
+## ریپوهای مرتبط
 
-Output: `app/build/outputs/apk/release/app-release.apk`,
-staged for release as `dist/SohBat-0.1.apk`.
-
-This folder is self-contained and can be published as its own repository.
-It does not depend on the desktop or web apps; it only talks to a SohBat
-server over HTTPS and LiveKit.
+- [SohBat Desktop](https://github.com/amirlwf/sohbat-desktop) — نسخه دسکتاپ
+- [SohBat](https://github.com/amirlwf/sohbat) — سرور، پنل و نصب یک‌خطی
