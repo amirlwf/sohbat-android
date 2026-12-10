@@ -30,6 +30,15 @@ import kotlinx.coroutines.sync.withLock
 
 enum class CallState { IDLE, CONNECTING, CONNECTED, RECONNECTING, DISCONNECTED, ERROR }
 
+/** Fast voice levels, kept apart from the general call state so a level
+ *  tick recomposes only the ring/wave, never the whole screen. */
+data class VoiceLevels(
+    val localLevel: Float = 0f,
+    val localSpeaking: Boolean = false,
+    val levels: Map<String, Float> = emptyMap(),
+    val speaking: Set<String> = emptySet(),
+)
+
 data class ParticipantUi(
     val identity: String,
     val name: String,
@@ -48,6 +57,7 @@ data class CallUiState(
     val deafened: Boolean = false,
     val quality: String = "نامشخص",
     val error: String? = null,
+    val startedAtMillis: Long = 0L,
 )
 
 /** Audio profile tuned for weak networks: speech bitrate ceiling, DTX + RED on. */
@@ -84,12 +94,15 @@ object CallManager {
     private val micMutex = Mutex()
     private var room: Room? = null
     private var pollJob: Job? = null
+    private var levelJob: Job? = null
     private var eventJob: Job? = null
     private var appContext: Context? = null
     private var generation = 0L
 
     private val _ui = MutableStateFlow(CallUiState())
     val ui: StateFlow<CallUiState> = _ui
+    private val _levels = MutableStateFlow(VoiceLevels())
+    val levels: StateFlow<VoiceLevels> = _levels
     val inCall: Boolean get() = _ui.value.state != CallState.IDLE &&
         _ui.value.state != CallState.ERROR && _ui.value.state != CallState.DISCONNECTED
 
@@ -98,11 +111,11 @@ object CallManager {
      * leaves the screen (or the Activity is destroyed) while connecting,
      * cancelling the UI coroutine must not cancel the call with it.
      */
-    suspend fun join(context: Context, channel: Channel, token: VoiceToken) {
-        scope.async { joinInternal(context.applicationContext, channel, token) }.await()
+    suspend fun join(context: Context, channel: Channel, token: VoiceToken, startMuted: Boolean = false) {
+        scope.async { joinInternal(context.applicationContext, channel, token, startMuted) }.await()
     }
 
-    private suspend fun joinInternal(ctx: Context, channel: Channel, token: VoiceToken) {
+    private suspend fun joinInternal(ctx: Context, channel: Channel, token: VoiceToken, startMuted: Boolean) {
         joinMutex.withLock {
             appContext = ctx
             // The microphone FGS cannot be created without RECORD_AUDIO on
@@ -115,7 +128,7 @@ object CallManager {
             }
             leaveInternal(stopService = false)
             val gen = ++generation
-            _ui.value = CallUiState(state = CallState.CONNECTING, channelName = channel.name)
+            _ui.value = CallUiState(state = CallState.CONNECTING, channelName = channel.name, muted = startMuted)
             try {
                 // Foreground service first, while still in foreground.
                 ContextCompat.startForegroundService(
@@ -140,11 +153,13 @@ object CallManager {
                     runCatching { r.release() }
                     return
                 }
-                r.localParticipant.setMicrophoneEnabled(true)
-                _ui.value = _ui.value.copy(state = CallState.CONNECTED, error = null)
+                r.localParticipant.setMicrophoneEnabled(!startMuted)
+                _ui.value = _ui.value.copy(state = CallState.CONNECTED, error = null,
+                    muted = startMuted, startedAtMillis = System.currentTimeMillis())
                 SohBatLog.log("call_connected", "channel=${channel.id}")
                 refreshParticipants(r)
                 startPolling(r)
+                startLevels(r)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -206,10 +221,44 @@ object CallManager {
         pollJob = scope.launch {
             while (true) {
                 refreshParticipants(r)
-                // Speaking changes arrive as events; the poll only keeps
-                // quality and mute state fresh, so 1 s is plenty and costs
-                // half the wakeups of the old 500 ms loop.
+                // General state (quality, mute) at 1 s. Voice levels have
+                // their own fast path below; this loop stays cheap.
                 delay(1000)
+            }
+        }
+    }
+
+    /** LiveKit has no fast level event, so levels are read every 100 ms
+     *  into their own flow. Quantised to 0.05 and published only on change;
+     *  with no UI collector (background) it idles at 500 ms checks. */
+    private fun startLevels(r: Room) {
+        levelJob?.cancel()
+        levelJob = scope.launch {
+            while (true) {
+                if (room !== r) break
+                if (_levels.subscriptionCount.value == 0) {
+                    delay(500)
+                    continue
+                }
+                val local = r.localParticipant
+                val muted = _ui.value.muted || _ui.value.deafened
+                fun q(level: Float) = ((level.coerceIn(0f, 1f) * 20).toInt() / 20f)
+                val levels = HashMap<String, Float>()
+                val speaking = HashSet<String>()
+                (listOf(local) + r.remoteParticipants.values).forEach { p ->
+                    val id = p.identity?.value ?: p.sid?.value ?: return@forEach
+                    val micMuted = p.getTrackPublication(Track.Source.MICROPHONE)?.muted ?: true
+                    levels[id] = if (micMuted) 0f else q(p.audioLevel)
+                    if (p.isSpeaking && !micMuted) speaking.add(id)
+                }
+                val next = VoiceLevels(
+                    localLevel = if (muted) 0f else q(local.audioLevel),
+                    localSpeaking = local.isSpeaking && !muted,
+                    levels = levels,
+                    speaking = speaking,
+                )
+                if (next != _levels.value) _levels.value = next
+                delay(100)
             }
         }
     }
@@ -223,9 +272,10 @@ object CallManager {
             ParticipantUi(
                 identity = p.identity?.value ?: p.sid?.value ?: "?",
                 name = p.name?.takeIf { it.isNotBlank() } ?: (p.identity?.value ?: "کاربر"),
-                speaking = p.isSpeaking,
-                // Quantised so tiny level jitter does not rebuild the UI.
-                audioLevel = (p.audioLevel * 10).toInt() / 10f,
+                // Speaking/level live in the fast levels flow, not here,
+                // so this list only changes on real membership changes.
+                speaking = false,
+                audioLevel = 0f,
                 muted = mic?.muted ?: true,
                 quality = AudioProfile.qualityLabel(p.connectionQuality),
                 isLocal = p === local,
@@ -301,6 +351,8 @@ object CallManager {
 
     private fun leaveInternal(stopService: Boolean) {
         pollJob?.cancel(); pollJob = null
+        levelJob?.cancel(); levelJob = null
+        _levels.value = VoiceLevels()
         eventJob?.cancel(); eventJob = null
         val r = room
         room = null

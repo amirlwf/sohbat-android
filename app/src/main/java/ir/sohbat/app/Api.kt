@@ -31,6 +31,25 @@ class Prefs(context: Context) {
     var darkIcon: Boolean
         get() = p.getBoolean("darkIcon", false)
         set(v) = p.edit().putBoolean("darkIcon", v).apply()
+    var pushToTalk: Boolean
+        get() = p.getBoolean("pushToTalk", false)
+        set(v) = p.edit().putBoolean("pushToTalk", v).apply()
+    var joinMuted: Boolean
+        get() = p.getBoolean("joinMuted", false)
+        set(v) = p.edit().putBoolean("joinMuted", v).apply()
+    var feedback: Boolean
+        get() = p.getBoolean("feedback", true)
+        set(v) = p.edit().putBoolean("feedback", v).apply()
+    /** Servers the user typed themselves, newest first. No bundled default. */
+    var recentServers: List<String>
+        get() = p.getString("recentServers", "")?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
+        set(v) = p.edit().putString("recentServers", v.joinToString("\n")).apply()
+    fun rememberServer(raw: String) {
+        recentServers = RecentServers.add(recentServers, normalizeServer(raw))
+    }
+    fun forgetServer(server: String) {
+        recentServers = RecentServers.remove(recentServers, server)
+    }
     companion object {
         // No bundled server: each user enters their own server address.
         const val DEFAULT_SERVER = ""
@@ -40,6 +59,28 @@ class Prefs(context: Context) {
             return s
         }
     }
+}
+
+/** Pure recent-server list logic: newest first, deduplicated, capped. */
+object RecentServers {
+    const val MAX = 5
+    fun add(list: List<String>, server: String): List<String> {
+        val clean = Prefs.normalizeServer(server)
+        if (clean.isBlank()) return list
+        return (listOf(clean) + list.filter { it != clean }).take(MAX)
+    }
+    fun remove(list: List<String>, server: String): List<String> = list.filter { it != server }
+}
+
+/** Real call duration label, Persian digits, mm:ss or h:mm:ss. */
+fun formatCallDuration(elapsedMillis: Long): String {
+    val totalSeconds = (elapsedMillis.coerceAtLeast(0L)) / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    val raw = if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+        else "%02d:%02d".format(minutes, seconds)
+    return raw.map { c -> if (c.isDigit()) '۰' + (c - '0') else c }.joinToString("")
 }
 
 class Api(private val prefs: Prefs) {
