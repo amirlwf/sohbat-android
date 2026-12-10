@@ -94,8 +94,8 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,6 +129,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -264,11 +268,38 @@ private fun SohBatRoot() {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
     var micAsked by remember { mutableStateOf(false) }
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        micGranted = granted; micAsked = true
-        SohBatLog.log("mic_permission", "granted=$granted")
+    // One multiple-permission request: launching two single-permission
+    // launchers back to back can drop the second dialog, which left the
+    // ongoing-call notification hidden on Android 13+.
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        micAsked = true
+        SohBatLog.log("permissions", "mic=$micGranted")
     }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun requestCallPermissions() {
+        val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= 31) wanted += Manifest.permission.BLUETOOTH_CONNECT
+        permissionLauncher.launch(wanted.toTypedArray())
+    }
+    // Permission can be revoked in system settings while backgrounded;
+    // re-check on every resume so the UI never trusts a stale flag.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                micGranted = ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     LaunchedEffect(Unit) {
@@ -319,10 +350,8 @@ private fun SohBatRoot() {
             title = { Text("دسترسی میکروفون", style = MaterialTheme.typography.titleLarge) },
             text = { Text("برای تماس صوتی در صحبت به دسترسی میکروفون نیاز است. بدون آن صدای تو به بقیه نمی‌رسد.", color = Muted) },
             confirmButton = {
-                Button(onClick = {
-                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    if (Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }, colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron),
+                Button(onClick = { requestCallPermissions() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron),
                     modifier = Modifier.heightIn(min = 48.dp)) { Text("اجازه میکروفون") }
             },
             dismissButton = { TextButton(onClick = { micAsked = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("فعلاً نه", color = Muted) } }
@@ -346,7 +375,7 @@ private fun SohBatRoot() {
                 onBack = { screen = Screen.HOME },
                 onLogout = { CallManager.leave(); prefs.token = null; user = null; screen = Screen.AUTH })
             else -> HomeScreen(api, user!!, micGranted,
-                onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                onRequestMic = { requestCallPermissions() },
                 onSettings = { screen = Screen.SETTINGS })
         }
     }
@@ -707,7 +736,9 @@ private fun QualityBadge(quality: String, compact: Boolean = false) {
 private fun HomeScreen(api: Api, user: User, micGranted: Boolean, onRequestMic: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val call by CallManager.ui.collectAsState()
+    // Lifecycle-aware: no recomposition work while the app is backgrounded
+    // during a call; the room itself lives in CallManager either way.
+    val call by CallManager.ui.collectAsStateWithLifecycle()
     var communities by remember { mutableStateOf<List<Community>>(emptyList()) }
     var selected by remember { mutableStateOf<Community?>(null) }
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }

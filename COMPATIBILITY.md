@@ -13,15 +13,29 @@ and repository; this folder has no desktop or web dependency.
   `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE` permissions.
 - Without a foreground service, LiveKit audio can freeze after roughly a
   minute in the background. The service, persistent notification and a
-  bounded partial wake lock (12 h max) keep the call alive.
-- Mute uses LiveKit `setMicrophoneEnabled`, never
-  `AudioManager.isMicrophoneMute` and never repeated publish/unpublish.
-- Android 13+ notification permission is requested with the microphone
-  explanation. If denied, the call still runs; the notification may be
-  hidden by the system.
-- Audio focus uses voice-communication attributes; mode returns to normal
-  after hangup. Bluetooth/headset routing is left to LiveKit/WebRTC and
-  Android communication mode.
+  bounded partial wake lock (12 h max) keep the call alive. The service is
+  not sticky: after process death the room and token are gone, so a
+  restarted service stops itself instead of faking an ongoing call.
+  `stopWithTask=false` keeps the call alive after a Recents swipe on stock
+  Android; OEM battery managers can still kill the process.
+- Mute uses LiveKit `setMicrophoneEnabled`, serialised so rapid taps cannot
+  race publish/unpublish. Deafen sets remote track volume to 0; it never
+  mutes the whole voice-call stream.
+- Microphone, notification (Android 13+) and Bluetooth-connect
+  (Android 12+) permissions are requested in one multiple-permission
+  request. If notification permission is denied, the call still runs; the
+  notification may be hidden by the system. Microphone permission is
+  re-checked on resume and again before joining.
+- Audio focus and routing are owned by LiveKit's AudioSwitchHandler
+  (Bluetooth, wired headset, speakerphone, earpiece). The app does not
+  request focus or set the audio mode itself. `BLUETOOTH_CONNECT` is
+  declared and requested, or Bluetooth headsets are invisible to routing
+  on Android 12+.
+- Join runs in CallManager's scope, so leaving the screen or destroying
+  the Activity while connecting does not cancel the call. A final
+  LiveKit disconnect stops the service, wake lock and poller and shows an
+  error instead of leaving a zombie call. Rooms are `release()`d, not
+  just disconnected, so network callbacks do not leak per call.
 - Network changes (Wi-Fi to mobile data), Doze and brief signal loss rely
   on LiveKit reconnect/resume. UI shows reconnecting and weak-network
   states from real connection quality, never invented numbers.

@@ -1,11 +1,9 @@
 package ir.sohbat.app
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.os.Build
+import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
@@ -13,19 +11,22 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
-import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.util.flow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class CallState { IDLE, CONNECTING, CONNECTED, RECONNECTING, DISCONNECTED, ERROR }
 
@@ -70,55 +71,92 @@ object AudioProfile {
  * Owns the LiveKit room outside the Activity so leaving the app does not end
  * the call. The microphone foreground service is started before connecting
  * (Android 14+ forbids starting it from the background).
+ *
+ * Audio focus and device routing (Bluetooth, wired headset, speakerphone,
+ * earpiece) are owned by LiveKit's default AudioSwitchHandler. This object
+ * deliberately does not request audio focus or set the audio mode itself:
+ * a second focus owner fights the SDK, and abandoning focus used to force
+ * MODE_NORMAL under a live call.
  */
 object CallManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val joinMutex = Mutex()
+    private val micMutex = Mutex()
     private var room: Room? = null
     private var pollJob: Job? = null
     private var eventJob: Job? = null
-    private var audioFocus: AudioFocusRequest? = null
     private var appContext: Context? = null
+    private var generation = 0L
 
     private val _ui = MutableStateFlow(CallUiState())
     val ui: StateFlow<CallUiState> = _ui
-    val inCall: Boolean get() = _ui.value.state != CallState.IDLE
+    val inCall: Boolean get() = _ui.value.state != CallState.IDLE &&
+        _ui.value.state != CallState.ERROR && _ui.value.state != CallState.DISCONNECTED
 
+    /**
+     * Join runs in the manager's own scope, not the caller's. If the user
+     * leaves the screen (or the Activity is destroyed) while connecting,
+     * cancelling the UI coroutine must not cancel the call with it.
+     */
     suspend fun join(context: Context, channel: Channel, token: VoiceToken) {
-        val ctx = context.applicationContext
-        appContext = ctx
-        leaveInternal(stopService = false)
-        _ui.value = CallUiState(state = CallState.CONNECTING, channelName = channel.name)
-        // Foreground service first, while still in foreground.
-        ContextCompat.startForegroundService(
-            ctx, Intent(ctx, CallForegroundService::class.java)
-                .putExtra(CallForegroundService.EXTRA_CHANNEL, channel.name)
-        )
-        requestAudioFocus(ctx)
-        try {
-            val r = LiveKit.create(
-                ctx,
-                RoomOptions(
-                    adaptiveStream = true,
-                    dynacast = true,
-                    audioTrackCaptureDefaults = AudioProfile.capture(),
-                    audioTrackPublishDefaults = AudioProfile.publish(),
+        scope.async { joinInternal(context.applicationContext, channel, token) }.await()
+    }
+
+    private suspend fun joinInternal(ctx: Context, channel: Channel, token: VoiceToken) {
+        joinMutex.withLock {
+            appContext = ctx
+            // The microphone FGS cannot be created without RECORD_AUDIO on
+            // Android 14+, and a stale UI permission flag is not proof.
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                SohBatLog.log("call_join_no_mic_permission")
+                throw IllegalStateException("دسترسی میکروفون داده نشده است.")
+            }
+            leaveInternal(stopService = false)
+            val gen = ++generation
+            _ui.value = CallUiState(state = CallState.CONNECTING, channelName = channel.name)
+            try {
+                // Foreground service first, while still in foreground.
+                ContextCompat.startForegroundService(
+                    ctx, Intent(ctx, CallForegroundService::class.java)
+                        .putExtra(CallForegroundService.EXTRA_CHANNEL, channel.name)
                 )
-            )
-            room = r
-            observeEvents(r)
-            r.connect(token.url, token.token)
-            r.localParticipant.setMicrophoneEnabled(true)
-            _ui.value = _ui.value.copy(state = CallState.CONNECTED, error = null)
-            SohBatLog.log("call_connected", "channel=${channel.id}")
-            startPolling(r)
-        } catch (e: Exception) {
-            SohBatLog.log("call_connect_error", "type=${e.javaClass.simpleName}")
-            _ui.value = _ui.value.copy(
-                state = CallState.ERROR,
-                error = "اتصال صدا برقرار نشد. اینترنت را بررسی کن و دوباره تلاش کن."
-            )
-            leaveInternal(stopService = true)
-            throw e
+                val r = LiveKit.create(
+                    ctx,
+                    RoomOptions(
+                        adaptiveStream = true,
+                        dynacast = true,
+                        audioTrackCaptureDefaults = AudioProfile.capture(),
+                        audioTrackPublishDefaults = AudioProfile.publish(),
+                    )
+                )
+                room = r
+                observeEvents(r)
+                r.connect(token.url, token.token)
+                if (gen != generation || room !== r) {
+                    // User hung up while connecting; do not revive the call.
+                    runCatching { r.disconnect() }
+                    runCatching { r.release() }
+                    return
+                }
+                r.localParticipant.setMicrophoneEnabled(true)
+                _ui.value = _ui.value.copy(state = CallState.CONNECTED, error = null)
+                SohBatLog.log("call_connected", "channel=${channel.id}")
+                refreshParticipants(r)
+                startPolling(r)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SohBatLog.log("call_connect_error", "type=${e.javaClass.simpleName}")
+                leaveInternal(stopService = true)
+                _ui.value = CallUiState(
+                    state = CallState.ERROR,
+                    channelName = channel.name,
+                    error = "اتصال صدا برقرار نشد. اینترنت را بررسی کن و دوباره تلاش کن.",
+                )
+                throw e
+            }
         }
     }
 
@@ -126,6 +164,7 @@ object CallManager {
         eventJob?.cancel()
         eventJob = scope.launch {
             r.events.events.collect { event ->
+                if (room !== r) return@collect
                 when (event) {
                     is RoomEvent.Reconnecting -> {
                         _ui.value = _ui.value.copy(state = CallState.RECONNECTING)
@@ -134,15 +173,29 @@ object CallManager {
                     is RoomEvent.Reconnected -> {
                         _ui.value = _ui.value.copy(state = CallState.CONNECTED)
                         SohBatLog.log("call_reconnected")
-                        applyDeafen()
+                        applyDeafen(r)
+                        refreshParticipants(r)
                     }
                     is RoomEvent.Disconnected -> {
-                        if (_ui.value.state != CallState.IDLE) {
-                            _ui.value = _ui.value.copy(state = CallState.DISCONNECTED)
-                            SohBatLog.log("call_disconnected")
-                        }
+                        // Final disconnect (network gone for good, server
+                        // leave, token expired). LiveKit already retried
+                        // internally; keeping the FGS, wake lock and poller
+                        // alive after this point only drains battery and
+                        // blocks rejoining.
+                        SohBatLog.log("call_disconnected")
+                        val name = _ui.value.channelName
+                        leaveInternal(stopService = true)
+                        _ui.value = CallUiState(
+                            state = CallState.ERROR,
+                            channelName = name,
+                            error = "تماس قطع شد. اینترنت را بررسی کن و دوباره وارد شو.",
+                        )
                     }
-                    else -> refreshParticipants(r)
+                    else -> {
+                        // New or changed remote tracks must inherit deafen.
+                        applyDeafen(r)
+                        refreshParticipants(r)
+                    }
                 }
             }
         }
@@ -153,7 +206,10 @@ object CallManager {
         pollJob = scope.launch {
             while (true) {
                 refreshParticipants(r)
-                delay(500)
+                // Speaking changes arrive as events; the poll only keeps
+                // quality and mute state fresh, so 1 s is plenty and costs
+                // half the wakeups of the old 500 ms loop.
+                delay(1000)
             }
         }
     }
@@ -187,72 +243,78 @@ object CallManager {
         val r = room ?: return
         _ui.value = _ui.value.copy(muted = muted)
         scope.launch {
-            runCatching { r.localParticipant.setMicrophoneEnabled(!muted && !_ui.value.deafened) }
-                .onFailure { SohBatLog.log("mic_toggle_error", it.javaClass.simpleName) }
+            // Serialised: rapid taps must not race publish/unpublish, and
+            // the last desired state is what gets applied.
+            micMutex.withLock {
+                if (room !== r) return@withLock
+                runCatching {
+                    r.localParticipant.setMicrophoneEnabled(!_ui.value.muted && !_ui.value.deafened)
+                }.onFailure { SohBatLog.log("mic_toggle_error", it.javaClass.simpleName) }
+            }
         }
     }
 
     fun setDeafened(deafened: Boolean) {
         _ui.value = _ui.value.copy(deafened = deafened)
-        applyDeafen()
+        room?.let { applyDeafen(it) }
         if (deafened) setMuted(true)
     }
 
-    private fun applyDeafen() {
-        val r = room ?: return
-        val ctx = appContext ?: return
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        am.adjustStreamVolume(
-            AudioManager.STREAM_VOICE_CALL,
-            if (_ui.value.deafened) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
-            0,
-        )
+    /**
+     * Deafen silences the remote tracks themselves. The old implementation
+     * muted the whole STREAM_VOICE_CALL, which stayed muted after hangup
+     * and affected other apps' calls.
+     */
+    private fun applyDeafen(r: Room) {
+        if (room !== r) return
+        val volume = if (_ui.value.deafened) 0.0 else 1.0
+        val tracks = r.remoteParticipants.values.mapNotNull { p ->
+            p.getTrackPublication(Track.Source.MICROPHONE)?.track as? RemoteAudioTrack
+        }
+        if (tracks.isEmpty()) return
+        // setVolume blocks on the RTC thread; keep it off the main thread.
+        scope.launch(Dispatchers.Default) {
+            tracks.forEach { track -> runCatching { track.setVolume(volume) } }
+        }
     }
 
     fun leave() {
         SohBatLog.log("call_leave")
+        generation++
         leaveInternal(stopService = true)
         _ui.value = CallUiState()
+    }
+
+    /** The FGS could not be promoted; a call without it dies in background. */
+    fun onForegroundServiceFailed() {
+        if (!inCall) return
+        SohBatLog.log("call_fgs_failed")
+        val name = _ui.value.channelName
+        generation++
+        leaveInternal(stopService = true)
+        _ui.value = CallUiState(
+            state = CallState.ERROR,
+            channelName = name,
+            error = "تماس در پس‌زمینه نگه داشته نمی‌شود. دسترسی میکروفون را بررسی کن.",
+        )
     }
 
     private fun leaveInternal(stopService: Boolean) {
         pollJob?.cancel(); pollJob = null
         eventJob?.cancel(); eventJob = null
-        runCatching { room?.disconnect() }
+        val r = room
         room = null
-        abandonAudioFocus()
+        if (r != null) {
+            runCatching { r.disconnect() }
+            // release() frees the PeerConnectionFactory, EglBase and the
+            // network callback. Skipping it leaks a callback per call and
+            // eventually crashes with TooManyRequestsException.
+            runCatching { r.release() }
+        }
         if (stopService) {
-            appContext?.let { it.stopService(Intent(it, CallForegroundService::class.java)) }
+            appContext?.let { ctx ->
+                runCatching { ctx.stopService(Intent(ctx, CallForegroundService::class.java)) }
+            }
         }
-    }
-
-    private fun requestAudioFocus(ctx: Context) {
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        am.mode = AudioManager.MODE_IN_COMMUNICATION
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener { change ->
-                    SohBatLog.log("audio_focus", "change=$change")
-                }
-                .build()
-            audioFocus = req
-            am.requestAudioFocus(req)
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val ctx = appContext ?: return
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocus?.let { am.abandonAudioFocusRequest(it) }
-        }
-        audioFocus = null
-        am.mode = AudioManager.MODE_NORMAL
     }
 }
