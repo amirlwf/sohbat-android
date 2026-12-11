@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ system splash: same charcoal ground, SohBat logo.
+         Without these the system falls back to a white splash. -->
+    <style name="Theme.SohBat" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:statusBarColor">@color/sohbat_charcoal</item>
+        <item name="android:navigationBarColor">@color/sohbat_charcoal</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/sohbat_charcoal</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/sohbat_logo_dark</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/sohbat_charcoal</item>
+    </style>
+</resources>

@@ -18,6 +18,39 @@ data class Community(val id: String, val name: String, val memberCount: Int)
 data class Channel(val id: String, val communityId: String, val name: String, val type: String)
 data class VoiceToken(val url: String, val token: String, val room: String)
 
+data class ChatMessage(
+    val id: String, val seq: Long, val channelId: String,
+    val authorId: String, val authorName: String,
+    val authorHasAvatar: Boolean, val authorAvatarVersion: Int,
+    val body: String, val createdAt: String,
+)
+
+/** Pure chat list logic: dedupe by id (polling can repeat the send
+ *  response), chronological by seq, capped so a long session stays light. */
+object ChatMessages {
+    const val MAX_KEPT = 300
+    const val MAX_CHARS = 2000
+    fun merge(existing: List<ChatMessage>, incoming: List<ChatMessage>): List<ChatMessage> {
+        if (incoming.isEmpty()) return existing
+        val byId = LinkedHashMap<String, ChatMessage>(existing.size + incoming.size)
+        for (message in existing) byId[message.id] = message
+        for (message in incoming) byId[message.id] = message
+        val sorted = byId.values.sortedBy { it.seq }
+        return if (sorted.size > MAX_KEPT) sorted.takeLast(MAX_KEPT) else sorted
+    }
+    fun isSendable(draft: String): Boolean =
+        draft.trim().isNotEmpty() && draft.trim().length <= MAX_CHARS
+}
+
+/** Message clock label in Persian digits, e.g. ۱۴:۰۵. The server sends
+ *  ISO-8601 UTC; unparseable values show nothing instead of a fake time. */
+fun formatChatTime(iso: String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+    val instant = runCatching { java.time.Instant.parse(iso) }.getOrNull() ?: return ""
+    val time = instant.atZone(zone).toLocalTime()
+    val raw = "%02d:%02d".format(time.hour, time.minute)
+    return raw.map { c -> if (c.isDigit()) '۰' + (c - '0') else c }.joinToString("")
+}
+
 class ApiException(val status: Int, message: String) : Exception(message)
 
 class Prefs(context: Context) {
@@ -48,6 +81,32 @@ class Prefs(context: Context) {
         set(v) = p.edit().putString("micSensitivity", v.name).apply()
     val micSettings: MicSettings
         get() = MicSettings(noiseCancellation, micSensitivity)
+    /**
+     * Last known signed-in profile, cached so a cold start can paint the
+     * home screen in the first frame instead of waiting on /api/me. The
+     * server still validates the session in the background; only a real
+     * 401 clears it, a network failure keeps the user signed in.
+     */
+    var cachedUser: User?
+        get() = runCatching {
+            val raw = p.getString("cachedUser", null) ?: return null
+            val o = JSONObject(raw)
+            User(
+                o.optString("id"), o.optString("username"),
+                o.optString("displayName"), o.optString("role", "user"),
+                o.optBoolean("hasAvatar"), o.optInt("avatarVersion"),
+            ).takeIf { it.id.isNotBlank() }
+        }.getOrNull()
+        set(v) = p.edit().apply {
+            if (v == null) remove("cachedUser") else putString(
+                "cachedUser",
+                JSONObject()
+                    .put("id", v.id).put("username", v.username)
+                    .put("displayName", v.displayName).put("role", v.role)
+                    .put("hasAvatar", v.hasAvatar).put("avatarVersion", v.avatarVersion)
+                    .toString(),
+            )
+        }.apply()
     /** Servers the user typed themselves, newest first. No bundled default. */
     var recentServers: List<String>
         get() = p.getString("recentServers", "")?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
@@ -117,6 +176,10 @@ class Api(private val prefs: Prefs) {
                             "voice_not_configured" -> "سرویس صدا روی سرور فعال نیست."
                             "invalid_credentials" -> "نام کاربری یا رمز اشتباه است."
                             "username_taken" -> "این نام کاربری گرفته شده است."
+                            "not_text_channel" -> "این کانال متنی نیست."
+                            "forbidden" -> "عضو این جمع نیستی."
+                            "channel_not_found" -> "کانال پیدا نشد."
+                            "rate_limited" -> "پیام‌های زیادی پشت سر هم فرستادی؛ کمی صبر کن."
                             else -> "خطای سرور ($code)"
                         }
                     }
@@ -139,14 +202,17 @@ class Api(private val prefs: Prefs) {
     suspend fun register(username: String, displayName: String, password: String): User {
         val r = request("POST", "/api/auth/register", JSONObject()
             .put("username", username).put("displayName", displayName).put("password", password))
-        prefs.token = r.getString("token"); return user(r.getJSONObject("user"))
+        prefs.token = r.getString("token")
+        return user(r.getJSONObject("user")).also { prefs.cachedUser = it }
     }
     suspend fun login(username: String, password: String): User {
         val r = request("POST", "/api/auth/login", JSONObject()
             .put("username", username).put("password", password))
-        prefs.token = r.getString("token"); return user(r.getJSONObject("user"))
+        prefs.token = r.getString("token")
+        return user(r.getJSONObject("user")).also { prefs.cachedUser = it }
     }
-    suspend fun me(): User = user(request("GET", "/api/me").getJSONObject("user"))
+    suspend fun me(): User =
+        user(request("GET", "/api/me").getJSONObject("user")).also { prefs.cachedUser = it }
 
     suspend fun communities(): List<Community> {
         val arr = request("GET", "/api/communities").optJSONArray("communities") ?: return emptyList()
@@ -176,6 +242,42 @@ class Api(private val prefs: Prefs) {
         val c = request("POST", "/api/invites/$encoded/join", JSONObject()).getJSONObject("community")
         return Community(c.optString("id"), c.optString("name"), c.optInt("memberCount"))
     }
+    private fun chatMessage(o: JSONObject): ChatMessage {
+        val author = o.optJSONObject("author") ?: JSONObject()
+        return ChatMessage(
+            id = o.optString("id"), seq = o.optLong("seq"),
+            channelId = o.optString("channelId"),
+            authorId = author.optString("id"),
+            authorName = author.optString("displayName").ifBlank { author.optString("username") },
+            authorHasAvatar = author.optBoolean("hasAvatar"),
+            authorAvatarVersion = author.optInt("avatarVersion"),
+            body = o.optString("body"), createdAt = o.optString("createdAt"),
+        )
+    }
+
+    /** Latest page, or only messages after/before a seq cursor. Polling
+     *  with `afterSeq` is how the open chat stays live without a socket. */
+    suspend fun messages(
+        channelId: String, limit: Int = 50, afterSeq: Long? = null, beforeSeq: Long? = null,
+    ): List<ChatMessage> {
+        val encoded = URLEncoder.encode(channelId, "UTF-8")
+        val query = StringBuilder("?limit=$limit")
+        if (afterSeq != null) query.append("&after=$afterSeq")
+        if (beforeSeq != null) query.append("&before=$beforeSeq")
+        val arr = request("GET", "/api/channels/$encoded/messages$query")
+            .optJSONArray("messages") ?: return emptyList()
+        return List(arr.length()) { i -> chatMessage(arr.getJSONObject(i)) }
+    }
+
+    suspend fun sendMessage(channelId: String, body: String): ChatMessage {
+        val encoded = URLEncoder.encode(channelId, "UTF-8")
+        val r = request(
+            "POST", "/api/channels/$encoded/messages",
+            JSONObject().put("body", body.trim()),
+        )
+        return chatMessage(r.getJSONObject("message"))
+    }
+
     suspend fun voiceToken(channelId: String): VoiceToken {
         val r = request("POST", "/api/voice/$channelId/token", JSONObject())
         return VoiceToken(r.getString("url"), r.getString("token"), r.optString("room"))

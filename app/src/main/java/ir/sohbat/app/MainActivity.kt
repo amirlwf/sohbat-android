@@ -17,22 +17,17 @@ import android.view.HapticFeedbackConstants
 import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -63,6 +58,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,6 +77,7 @@ import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tag
@@ -120,7 +117,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -159,8 +155,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Warm night-room identity from DESIGN.md: charcoal ground, bone text,
 // saffron only for voice activity and the primary action, teal only for
@@ -179,6 +178,10 @@ private val OnSaffron = Color(0xFF2A1700)
 private val Teal = Color(0xFF4FB8A2)
 private val Danger = Color(0xFFE4572E)
 
+/** Product version. Displayed LTR-isolated so «0.1» never bidi-scrambles. */
+const val APP_VERSION = "0.1"
+const val APP_VERSION_LABEL = "SohBat 0.1"
+
 /** Motion serves state and touch feedback only (MOTION 2). When the system
  *  animator scale is off, every entrance and loop below becomes instant. */
 @Composable
@@ -193,25 +196,9 @@ private fun rememberReducedMotion(): Boolean {
     }
 }
 
-/** Staggered entrance for cards and list rows: fade, rise and a slight scale,
- *  capped delay so long lists never feel slow. */
-@Composable
-private fun EnterAnimation(index: Int = 0, content: @Composable () -> Unit) {
-    val reduced = rememberReducedMotion()
-    var visible by remember { mutableStateOf(reduced) }
-    LaunchedEffect(Unit) {
-        if (!reduced) {
-            delay((index.coerceIn(0, 8) * 45).toLong())
-            visible = true
-        }
-    }
-    // Fade only: slide and scale on every card cost frames on weak phones.
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reduced) fadeIn(tween(0)) else fadeIn(tween(260, easing = FastOutSlowInEasing)),
-        exit = fadeOut(tween(100)),
-    ) { content() }
-}
+/** No staggered card entrances any more: eight delayed fades on the
+ *  settings screen were recomposing and redrawing cards while the user
+ *  scrolled, which read as ghosting text. Cards appear in one frame. */
 
 /** Press compression for primary and call controls. Returns the interaction
  *  source to hand to the button so press state is real, not simulated. */
@@ -271,11 +258,10 @@ class MainActivity : ComponentActivity() {
                     // Surface sets the default content colour to bone. Without
                     // it, text outside cards fell back to black on charcoal.
                     Surface(color = Charcoal, contentColor = Bone, modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            Modifier.fillMaxSize().background(
-                                Brush.verticalGradient(listOf(CharcoalTop, Charcoal, Charcoal))
-                            )
-                        ) { SohBatRoot() }
+                        val ground = remember {
+                            Brush.verticalGradient(listOf(CharcoalTop, Charcoal, Charcoal))
+                        }
+                        Box(Modifier.fillMaxSize().background(ground)) { SohBatRoot() }
                     }
                 }
             }
@@ -283,16 +269,25 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { AUTH, HOME, SETTINGS }
+private enum class Screen { AUTH, HOME, SETTINGS, CHAT }
 
 @Composable
 private fun SohBatRoot() {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     val api = remember { Api(prefs) }
-    var user by remember { mutableStateOf<User?>(null) }
-    var screen by remember { mutableStateOf(Screen.AUTH) }
-    var loading by remember { mutableStateOf(prefs.token != null) }
+    // Cold start paints from the cached profile in the first frame; the
+    // session is validated in the background instead of holding a loading
+    // screen for a network round trip.
+    var user by remember {
+        mutableStateOf(if (prefs.token != null) prefs.cachedUser else null)
+    }
+    var screen by remember {
+        mutableStateOf(if (user != null) Screen.HOME else Screen.AUTH)
+    }
+    var loading by remember { mutableStateOf(prefs.token != null && user == null) }
+    var chatChannel by remember { mutableStateOf<Channel?>(null) }
+    var chatCommunityName by remember { mutableStateOf("") }
     var micGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
@@ -332,17 +327,33 @@ private fun SohBatRoot() {
 
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     LaunchedEffect(Unit) {
-        AvatarStore.init(context, api, prefs.server)
+        // Avatar cache setup touches disk: off the main thread, and it
+        // never gates the first frame.
+        launch(Dispatchers.IO) { AvatarStore.init(context, api, prefs.server) }
         if (prefs.token != null) {
-            runCatching { api.me() }.onSuccess { user = it; screen = Screen.HOME }
-                .onFailure { prefs.token = null }
+            runCatching { api.me() }
+                .onSuccess {
+                    user = it
+                    if (screen == Screen.AUTH) screen = Screen.HOME
+                }
+                .onFailure { error ->
+                    // Only a real auth rejection signs the user out. A dead
+                    // network or a down server used to wipe the session.
+                    if (error is ApiException && error.status == 401) {
+                        prefs.token = null
+                        prefs.cachedUser = null
+                        user = null
+                        screen = Screen.AUTH
+                    }
+                }
             loading = false
         }
-        // Smart update check on every entry, silently in the background.
-        val current = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "0.1"
-        update = UpdateChecker.check(current)
+    }
+    LaunchedEffect(Unit) {
+        // Smart update check on every entry, but after the first frames
+        // have settled so it never competes with cold start.
+        delay(1500)
+        update = UpdateChecker.check(APP_VERSION)
     }
 
     update?.let { info ->
@@ -371,7 +382,7 @@ private fun SohBatRoot() {
         )
     }
 
-    if (!micGranted && !micAsked) {
+    if (!micGranted && !micAsked && !loading) {
         AlertDialog(
             onDismissRequest = { micAsked = true },
             containerColor = SurfaceC,
@@ -387,25 +398,53 @@ private fun SohBatRoot() {
         )
     }
 
+    // System back returns home from settings/chat instead of leaving the
+    // app (there was no BackHandler at all).
+    BackHandler(enabled = screen == Screen.SETTINGS || screen == Screen.CHAT) {
+        screen = Screen.HOME
+    }
+
     val reducedMotion = rememberReducedMotion()
+    // Loading is its own target so leaving it also transitions cleanly.
+    val target = if (loading) "loading" else screen.name
     AnimatedContent(
-        screen,
+        target,
         transitionSpec = {
-            // Fade only between screens; slide and scale cost frames.
+            // Fade-through on an opaque ground: the old screen fully
+            // leaves before the new one arrives. The previous crossfade
+            // kept both texts readable on top of each other (ghosting).
             if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-            else fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(160))
+            else fadeIn(tween(180, delayMillis = 90, easing = FastOutSlowInEasing)) togetherWith
+                fadeOut(tween(90))
         },
         label = "screen",
     ) { s ->
-        when {
-            loading -> LoadingState()
-            s == Screen.AUTH || user == null -> AuthScreen(prefs, api) { u -> user = u; screen = Screen.HOME }
-            s == Screen.SETTINGS -> SettingsScreen(prefs, api, user!!,
-                onBack = { screen = Screen.HOME },
-                onLogout = { CallManager.leave(); prefs.token = null; user = null; screen = Screen.AUTH })
-            else -> HomeScreen(prefs, api, user!!, micGranted,
-                onRequestMic = { requestCallPermissions() },
-                onSettings = { screen = Screen.SETTINGS })
+        // Opaque charcoal under every screen: nothing shows through.
+        Box(Modifier.fillMaxSize().background(Charcoal)) {
+            when {
+                s == "loading" -> LoadingState()
+                s == Screen.AUTH.name || user == null ->
+                    AuthScreen(prefs, api) { u -> user = u; screen = Screen.HOME }
+                s == Screen.SETTINGS.name -> SettingsScreen(prefs, api, user!!,
+                    onBack = { screen = Screen.HOME },
+                    onLogout = {
+                        CallManager.leave(); prefs.token = null; prefs.cachedUser = null
+                        user = null; screen = Screen.AUTH
+                    })
+                s == Screen.CHAT.name && chatChannel != null -> ChatScreen(
+                    api = api, user = user!!, channel = chatChannel!!,
+                    communityName = chatCommunityName,
+                    onBack = { screen = Screen.HOME },
+                )
+                else -> HomeScreen(prefs, api, user!!, micGranted,
+                    onRequestMic = { requestCallPermissions() },
+                    onSettings = { screen = Screen.SETTINGS },
+                    onOpenChat = { channel, communityName ->
+                        chatChannel = channel
+                        chatCommunityName = communityName
+                        screen = Screen.CHAT
+                    })
+            }
         }
     }
 }
@@ -474,7 +513,11 @@ private fun BrandMark(compact: Boolean = false) {
         Column {
             Text("صحبت", color = Bone,
                 style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium)
-            Text("SohBat ۰٫۱", color = Muted, style = MaterialTheme.typography.bodySmall)
+            // Latin version isolated LTR: inside the RTL column the mixed
+            // «SohBat ۰٫۱» rendered as an unreadable scramble.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(APP_VERSION_LABEL, color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -1053,7 +1096,11 @@ private fun LocalVoiceBars() {
 }
 
 @Composable
-private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, onRequestMic: () -> Unit, onSettings: () -> Unit) {
+private fun HomeScreen(
+    prefs: Prefs, api: Api, user: User, micGranted: Boolean,
+    onRequestMic: () -> Unit, onSettings: () -> Unit,
+    onOpenChat: (Channel, String) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val feedback = rememberFeedback(prefs)
@@ -1074,6 +1121,7 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
     var refreshing by remember { mutableStateOf(true) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
+    var channelType by remember { mutableStateOf("voice") }
     var inviteCode by remember { mutableStateOf<String?>(null) }
 
     fun loadChannels(communityId: String) {
@@ -1207,7 +1255,7 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
             item {
                 EmptyState(Icons.Filled.Group,
                     if (user.isAdmin) "هنوز جمعی نیست" else "هنوز عضو جمعی نیستی",
-                    if (user.isAdmin) "اولین جمع را بساز، کانال صدا اضافه کن و کد دعوت را برای رفیق‌ها بفرست."
+                    if (user.isAdmin) "اولین جمع را بساز، کانال صدا یا متن اضافه کن و کد دعوت را برای رفیق‌ها بفرست."
                     else "کد دعوت را از ادمین بگیر و با دکمه عضویت با کد وارد شو.")
             }
         }
@@ -1266,6 +1314,11 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                                 Modifier.fillMaxWidth().padding(vertical = 4.dp)
                                     .clip(RoundedCornerShape(16.dp)).background(Charcoal)
                                     .border(1.dp, StrokeC, RoundedCornerShape(16.dp))
+                                    .then(
+                                        if (ch.type == "text") Modifier.clickable {
+                                            onOpenChat(ch, c.name)
+                                        } else Modifier
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1303,13 +1356,24 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                                         Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(5.dp)); Text("ورود")
                                     }
+                                } else {
+                                    Button(
+                                        modifier = Modifier.height(48.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Teal, contentColor = Charcoal),
+                                        onClick = { onOpenChat(ch, c.name) },
+                                    ) {
+                                        Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(5.dp)); Text("گفتگو")
+                                    }
                                 }
                             }
                         }
                         Spacer(Modifier.height(12.dp))
                         if (user.isAdmin) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { dialog = "channel"; input = "" },
+                                OutlinedButton(onClick = { dialog = "channel"; input = ""; channelType = "voice" },
                                     modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
                                     Icon(Icons.Filled.Add, contentDescription = null, tint = Bone, modifier = Modifier.size(19.dp))
                                     Spacer(Modifier.width(5.dp)); Text("کانال تازه", color = Bone)
@@ -1376,15 +1440,48 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
             dismissButton = { TextButton(onClick = { inviteCode = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن", color = Muted) } })
     }
     dialog?.let { kind ->
-        val title = when (kind) { "community" -> "جمع تازه"; "channel" -> "کانال صدای تازه"; else -> "عضویت با کد دعوت" }
+        val title = when (kind) { "community" -> "جمع تازه"; "channel" -> "کانال تازه"; else -> "عضویت با کد دعوت" }
         AlertDialog(
             onDismissRequest = { dialog = null }, containerColor = SurfaceC,
             title = { Text(title, style = MaterialTheme.typography.titleLarge) },
             text = {
-                SohBatField(input, { input = it },
-                    if (kind == "join") "کد دعوت" else "نام",
-                    if (kind == "join") Icons.Filled.Link else Icons.Filled.Group,
-                    ltr = kind == "join")
+                Column {
+                    SohBatField(input, { input = it },
+                        if (kind == "join") "کد دعوت" else "نام",
+                        if (kind == "join") Icons.Filled.Link else Icons.Filled.Group,
+                        ltr = kind == "join")
+                    if (kind == "channel") {
+                        Spacer(Modifier.height(14.dp))
+                        Text("نوع کانال", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(7.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(Charcoal).padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf("voice" to "صوتی", "text" to "متنی").forEach { (value, label) ->
+                                val selectedType = channelType == value
+                                Box(
+                                    Modifier.weight(1f).height(48.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (selectedType) Saffron else Color.Transparent)
+                                        .clickable { channelType = value },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(label,
+                                        color = if (selectedType) OnSaffron else Muted,
+                                        style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (channelType == "voice") "برای تماس صوتی زنده با بقیه."
+                            else "برای چت متنی؛ پیام‌ها روی همین سرور می‌مانند.",
+                            color = Muted, style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(enabled = input.isNotBlank() && !busy, onClick = {
@@ -1393,7 +1490,7 @@ private fun HomeScreen(prefs: Prefs, api: Api, user: User, micGranted: Boolean, 
                         runCatching {
                             when (kind) {
                                 "community" -> { val c = api.createCommunity(input.trim()); selected = c }
-                                "channel" -> selected?.let { api.createChannel(it.id, input.trim(), "voice") }
+                                "channel" -> selected?.let { api.createChannel(it.id, input.trim(), channelType) }
                                 else -> { val c = api.joinInvite(input); selected = c }
                             }
                         }.onSuccess { dialog = null; refresh() }.onFailure { error = it.message }
@@ -1661,15 +1758,19 @@ private fun CallControl(
 }
 
 @Composable
-private fun SettingsCard(title: String, index: Int = 0, content: @Composable () -> Unit) {
-    EnterAnimation(index) {
-        Card(colors = CardDefaults.cardColors(containerColor = SurfaceC), shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, StrokeC, RoundedCornerShape(22.dp))) {
-            Column(Modifier.padding(19.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(13.dp))
-                content()
-            }
+private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+    // Flat card, no entrance animation, no shadow: shadows plus staggered
+    // fades were the settings scroll jank and text ghosting.
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceC),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, StrokeC, RoundedCornerShape(22.dp)),
+    ) {
+        Column(Modifier.padding(19.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(13.dp))
+            content()
         }
     }
 }
@@ -1744,11 +1845,15 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
             },
         )
     }
-    Column(
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    // LazyColumn: only visible cards compose. The old scrolling Column
+    // composed and measured every card, switch and image up front and
+    // re-laid them out while scrolling.
+    LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+      item(key = "header") {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "بازگشت", tint = Bone)
@@ -1766,7 +1871,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp)),
             )
         }
-        status?.let { (message, isError) ->
+      }
+      status?.let { (message, isError) ->
+        item(key = "status") {
             val accent = if (isError) Danger else Teal
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                 .background(accent.copy(alpha = 0.14f))
@@ -1777,7 +1884,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 Text(message, color = Bone, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        SettingsCard("عکس پروفایل", index = 1) {
+      }
+      item(key = "profile") {
+        SettingsCard("عکس پروفایل") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(user.displayName, size = 64,
                     userId = if (hasAvatar) user.id else null, refreshKey = avatarVersion)
@@ -1829,7 +1938,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 ) { Text("حذف عکس", color = Bone) }
             }
         }
-        SettingsCard("تماس", index = 2) {
+      }
+      item(key = "call") {
+        SettingsCard("تماس") {
             SettingToggle(
                 "صحبت با نگه داشتن دکمه",
                 "Push-to-Talk: میکروفون فقط وقتی دکمه بزرگ تماس را نگه داشته‌ای باز است.",
@@ -1877,7 +1988,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 }
             }
         }
-        SettingsCard("سرور", index = 2) {
+      }
+      item(key = "server") {
+        SettingsCard("سرور") {
             SohBatField(server, { server = it }, "آدرس سرور", Icons.Filled.Link, ltr = true, keyboard = KeyboardType.Uri)
             Spacer(Modifier.height(13.dp))
             PrimaryButton("ذخیره سرور") {
@@ -1888,25 +2001,20 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 if (changed) onLogout()
             }
         }
-        SettingsCard("آیکون برنامه", index = 2) {
+      }
+      item(key = "icon") {
+        SettingsCard("آیکون برنامه") {
             Text("آیکونی که بیرون اپ روی گوشی دیده می‌شود.", color = Muted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 listOf(false to "روشن", true to "تیره").forEach { (value, label) ->
                     val selected = dark == value
-                    val tileColor by animateColorAsState(
-                        if (selected) Saffron.copy(alpha = 0.14f) else Charcoal, tween(280), label = "iconTile"
-                    )
-                    val tileBorder by animateColorAsState(
-                        if (selected) Saffron else StrokeC, tween(280), label = "iconTileBorder"
-                    )
-                    val tileScale by animateFloatAsState(
-                        if (selected) 1f else 0.97f,
-                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                        label = "iconTileScale",
-                    )
+                    // Instant selection colours: three animations per tile
+                    // recomposed the card while scrolling past it.
+                    val tileColor = if (selected) Saffron.copy(alpha = 0.14f) else Charcoal
+                    val tileBorder = if (selected) Saffron else StrokeC
                     Column(
-                        Modifier.weight(1f).scale(tileScale).clip(RoundedCornerShape(18.dp))
+                        Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
                             .background(tileColor)
                             .border(1.5.dp, tileBorder, RoundedCornerShape(18.dp))
                             .clickable {
@@ -1931,7 +2039,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 }
             }
         }
-        SettingsCard("تماس در پس‌زمینه", index = 3) {
+      }
+      item(key = "background") {
+        SettingsCard("تماس در پس‌زمینه") {
             Text(
                 "تماس با سرویس پس‌زمینه برقرار می‌ماند. اگر روی سامسونگ یا شیائومی در بازی یا با صفحه خاموش قطع شد، " +
                     "در تنظیمات برنامه، بخش باتری را روی «بدون محدودیت» بگذار و شروع خودکار را هم اجازه بده. " +
@@ -1949,7 +2059,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 shape = RoundedCornerShape(14.dp),
             ) { Text("رفتن به تنظیمات برنامه", color = Bone) }
         }
-        SettingsCard("لاگ خطا", index = 4) {
+      }
+      item(key = "logs") {
+        SettingsCard("لاگ خطا") {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = {
                     scope.launch {
@@ -1971,11 +2083,9 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                     Text("پاک کردن", color = Bone)
                 }
             }
-            AnimatedVisibility(
-                visible = logs.isNotBlank(),
-                enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
-                exit = shrinkVertically(tween(220)) + fadeOut(tween(150)),
-            ) {
+            // Instant: animating the height of a 20k log re-laid-out the
+            // whole settings list every frame.
+            if (logs.isNotBlank()) {
                 Column {
                     Spacer(Modifier.height(12.dp))
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -1986,6 +2096,8 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                 }
             }
         }
+      }
+      item(key = "logout") {
         Button(onClick = onLogout, shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White),
             modifier = Modifier.fillMaxWidth().height(56.dp)) {
@@ -1993,7 +2105,355 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
             Spacer(Modifier.width(8.dp))
             Text("خروج از حساب", style = MaterialTheme.typography.labelLarge)
         }
-        Spacer(Modifier.height(6.dp))
+      }
+    }
+}
+
+/** Compact live-call strip so chat stays usable during a voice call
+ *  without the full call panel eating the screen. */
+@Composable
+private fun CallStrip() {
+    val call by CallManager.ui.collectAsStateWithLifecycle()
+    if (call.state == CallState.IDLE) return
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(SurfaceHigh)
+            .border(1.dp, Teal.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LocalVoiceBars()
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(call.channelName, color = Bone, style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                when (call.state) {
+                    CallState.CONNECTED -> "تماس برقرار است"
+                    CallState.CONNECTING -> "در حال اتصال"
+                    CallState.RECONNECTING -> "در حال وصل شدن دوباره"
+                    else -> "تماس"
+                },
+                color = Teal, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+            )
+        }
+        IconButton(
+            onClick = { CallManager.setMuted(!call.muted) },
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                if (call.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                contentDescription = if (call.muted) "باز کردن میکروفون" else "بستن میکروفون",
+                tint = if (call.muted) Danger else Bone,
+            )
+        }
+        IconButton(onClick = { CallManager.leave() }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Filled.CallEnd, contentDescription = "قطع تماس", tint = Danger)
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(message: ChatMessage, mine: Boolean, showAuthor: Boolean) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (mine) Arrangement.Start else Arrangement.End,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (!mine) {
+            if (showAuthor) {
+                Avatar(
+                    message.authorName, size = 34,
+                    userId = if (message.authorHasAvatar) message.authorId else null,
+                    refreshKey = message.authorAvatarVersion,
+                )
+            } else {
+                Spacer(Modifier.width(42.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(
+            Modifier.fillMaxWidth(0.78f)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 18.dp, topEnd = 18.dp,
+                        bottomStart = if (mine) 6.dp else 18.dp,
+                        bottomEnd = if (mine) 18.dp else 6.dp,
+                    )
+                )
+                .background(if (mine) Saffron.copy(alpha = 0.16f) else SurfaceC)
+                .border(
+                    1.dp,
+                    if (mine) Saffron.copy(alpha = 0.45f) else StrokeC,
+                    RoundedCornerShape(
+                        topStart = 18.dp, topEnd = 18.dp,
+                        bottomStart = if (mine) 6.dp else 18.dp,
+                        bottomEnd = if (mine) 18.dp else 6.dp,
+                    ),
+                )
+                .padding(horizontal = 13.dp, vertical = 9.dp),
+        ) {
+            if (!mine && showAuthor) {
+                Text(message.authorName, color = Teal,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+            }
+            Text(message.body, color = Bone, style = MaterialTheme.typography.bodyLarge)
+            val time = formatChatTime(message.createdAt)
+            if (time.isNotBlank()) {
+                Text(time, color = Muted, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.align(Alignment.End))
+            }
+        }
+    }
+}
+
+/**
+ * Text-channel chat. The server also broadcasts over WebSocket, but the
+ * Android client has no socket yet, so an open chat polls lightly
+ * (3 s, cursor-based) only while it is on screen and foregrounded;
+ * closing the chat or backgrounding the app stops polling entirely.
+ */
+@Composable
+private fun ChatScreen(
+    api: Api, user: User, channel: Channel, communityName: String, onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var messages by remember(channel.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var loading by remember(channel.id) { mutableStateOf(true) }
+    var error by remember(channel.id) { mutableStateOf<String?>(null) }
+    var draft by remember(channel.id) { mutableStateOf("") }
+    var sending by remember(channel.id) { mutableStateOf(false) }
+    var hasOlder by remember(channel.id) { mutableStateOf(false) }
+    var loadingOlder by remember(channel.id) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    fun scrollToBottom(animated: Boolean = true) {
+        scope.launch {
+            val last = messages.size - 1
+            if (last >= 0) {
+                if (animated) listState.animateScrollToItem(last)
+                else listState.scrollToItem(last)
+            }
+        }
+    }
+
+    LaunchedEffect(channel.id) {
+        runCatching { api.messages(channel.id, limit = 50) }
+            .onSuccess { page ->
+                messages = ChatMessages.merge(emptyList(), page)
+                hasOlder = page.size >= 50
+                error = null
+            }
+            .onFailure { error = it.message ?: "پیام‌ها گرفته نشد." }
+        loading = false
+        scrollToBottom(animated = false)
+    }
+    // Live tail while the chat is open and the app is foregrounded.
+    LaunchedEffect(channel.id, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(3000)
+                val after = messages.lastOrNull()?.seq
+                // Empty/failed first load still recovers by polling the
+                // latest page instead of waiting for a manual retry.
+                val fresh = runCatching {
+                    api.messages(channel.id, limit = 50, afterSeq = after)
+                }.getOrNull() ?: continue
+                if (after == null && fresh.isNotEmpty()) {
+                    messages = ChatMessages.merge(messages, fresh)
+                    hasOlder = fresh.size >= 50
+                    error = null
+                    scrollToBottom(animated = false)
+                    continue
+                }
+                if (fresh.isNotEmpty()) {
+                    val nearBottom = listState.layoutInfo.visibleItemsInfo
+                        .lastOrNull()?.index?.let { it >= messages.size - 2 } ?: true
+                    messages = ChatMessages.merge(messages, fresh)
+                    if (nearBottom) scrollToBottom()
+                }
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "بازگشت", tint = Bone)
+            }
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(SurfaceHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Tag, contentDescription = null, tint = Teal,
+                    modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(channel.name, color = Bone, style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (communityName.isBlank()) "کانال متنی" else "$communityName، کانال متنی",
+                    color = Muted, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(Modifier.padding(horizontal = 16.dp)) { CallStrip() }
+
+        when {
+            loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Saffron, modifier = Modifier.size(26.dp),
+                        strokeWidth = 3.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text("در حال گرفتن پیام‌ها", color = Muted)
+                }
+            }
+            error != null && messages.isEmpty() -> Box(
+                Modifier.weight(1f).fillMaxWidth().padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ErrorNote(error!!)
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = {
+                            loading = true; error = null
+                            scope.launch {
+                                runCatching { api.messages(channel.id, limit = 50) }
+                                    .onSuccess { page ->
+                                        messages = ChatMessages.merge(emptyList(), page)
+                                        hasOlder = page.size >= 50
+                                        scrollToBottom(animated = false)
+                                    }
+                                    .onFailure { error = it.message ?: "پیام‌ها گرفته نشد." }
+                                loading = false
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Saffron, contentColor = OnSaffron),
+                    ) { Text("تلاش دوباره") }
+                }
+            }
+            messages.isEmpty() -> Box(
+                Modifier.weight(1f).fillMaxWidth().padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                EmptyState(Icons.Filled.Tag, "هنوز پیامی نیست",
+                    "اولین پیام این کانال را تو بفرست.")
+            }
+            else -> LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (hasOlder) {
+                    item(key = "older") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(
+                                enabled = !loadingOlder,
+                                onClick = {
+                                    val before = messages.firstOrNull()?.seq ?: return@TextButton
+                                    loadingOlder = true
+                                    scope.launch {
+                                        runCatching {
+                                            api.messages(channel.id, limit = 50, beforeSeq = before)
+                                        }.onSuccess { page ->
+                                            hasOlder = page.size >= 50
+                                            val added = page.count { old ->
+                                                messages.none { it.id == old.id }
+                                            }
+                                            messages = ChatMessages.merge(messages, page)
+                                            if (added > 0) listState.scrollToItem(added)
+                                        }.onFailure { error = it.message }
+                                        loadingOlder = false
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(if (loadingOlder) "در حال گرفتن" else "پیام‌های قدیمی‌تر",
+                                    color = Teal)
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(messages, key = { _, m -> m.id }) { index, message ->
+                    val previous = messages.getOrNull(index - 1)
+                    ChatBubble(
+                        message = message,
+                        mine = message.authorId == user.id,
+                        showAuthor = previous == null || previous.authorId != message.authorId,
+                    )
+                }
+            }
+        }
+
+        error?.takeIf { messages.isNotEmpty() }?.let {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { ErrorNote(it) }
+        }
+        Row(
+            Modifier.fillMaxWidth().background(SurfaceC)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { if (it.length <= ChatMessages.MAX_CHARS) draft = it },
+                placeholder = { Text("پیام بنویس", color = Muted) },
+                modifier = Modifier.weight(1f),
+                maxLines = 4,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Saffron, unfocusedBorderColor = StrokeC,
+                    focusedContainerColor = Charcoal, unfocusedContainerColor = Charcoal,
+                    cursorColor = Saffron,
+                    focusedTextColor = Bone, unfocusedTextColor = Bone,
+                ),
+            )
+            Spacer(Modifier.width(10.dp))
+            val canSend = ChatMessages.isSendable(draft) && !sending
+            Box(
+                Modifier.size(52.dp).clip(CircleShape)
+                    .background(if (canSend) Saffron else SurfaceHigh)
+                    .clickable(enabled = canSend) {
+                        val body = draft.trim()
+                        sending = true
+                        scope.launch {
+                            runCatching { api.sendMessage(channel.id, body) }
+                                .onSuccess { sent ->
+                                    messages = ChatMessages.merge(messages, listOf(sent))
+                                    draft = ""
+                                    error = null
+                                    scrollToBottom()
+                                }
+                                .onFailure { error = it.message ?: "پیام فرستاده نشد." }
+                            sending = false
+                        }
+                    }
+                    .semantics { contentDescription = "فرستادن پیام" },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sending) {
+                    CircularProgressIndicator(color = OnSaffron, modifier = Modifier.size(22.dp),
+                        strokeWidth = 3.dp)
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null,
+                        tint = if (canSend) OnSaffron else Muted, modifier = Modifier.size(23.dp))
+                }
+            }
+        }
     }
 }
 

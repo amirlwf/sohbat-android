@@ -170,6 +170,49 @@ class CoreTest {
         assertEquals("۱:۰۲:۰۳", formatCallDuration(3_723_000))
         assertEquals("۰۰:۰۰", formatCallDuration(-5))
     }
+    private fun chatMessage(id: String, seq: Long) = ChatMessage(
+        id = id, seq = seq, channelId = "c1", authorId = "u1",
+        authorName = "امیر", authorHasAvatar = false, authorAvatarVersion = 0,
+        body = "پیام $seq", createdAt = "2026-12-11T10:35:00Z",
+    )
+
+    @Test fun chatMergeDedupesAndSorts() {
+        val existing = listOf(chatMessage("a", 1), chatMessage("b", 2))
+        // Polling repeats the send response and adds one newer message.
+        val merged = ChatMessages.merge(existing, listOf(chatMessage("b", 2), chatMessage("c", 3)))
+        assertEquals(listOf("a", "b", "c"), merged.map { it.id })
+        // Older page prepends in chronological order.
+        val withOlder = ChatMessages.merge(merged, listOf(chatMessage("z", 0)))
+        assertEquals(listOf("z", "a", "b", "c"), withOlder.map { it.id })
+        assertEquals(existing, ChatMessages.merge(existing, emptyList()))
+    }
+
+    @Test fun chatMergeCapsKeptMessages() {
+        val many = (1..400).map { chatMessage("m$it", it.toLong()) }
+        val merged = ChatMessages.merge(emptyList(), many)
+        assertEquals(ChatMessages.MAX_KEPT, merged.size)
+        assertEquals(400L, merged.last().seq)
+    }
+
+    @Test fun chatSendableValidation() {
+        assertTrue(ChatMessages.isSendable("سلام"))
+        assertTrue(!ChatMessages.isSendable("   "))
+        assertTrue(!ChatMessages.isSendable("x".repeat(ChatMessages.MAX_CHARS + 1)))
+        assertTrue(ChatMessages.isSendable("x".repeat(ChatMessages.MAX_CHARS)))
+    }
+
+    @Test fun chatTimeFormatPersianDigits() {
+        val tehran = java.time.ZoneId.of("Asia/Tehran")
+        // 10:35 UTC is 14:05 in Tehran (UTC+3:30).
+        assertEquals("۱۴:۰۵", formatChatTime("2026-12-11T10:35:00Z", tehran))
+        assertEquals("", formatChatTime("not-a-date", tehran))
+    }
+
+    @Test fun versionLabelIsPlainLtr() {
+        assertEquals("0.1", APP_VERSION)
+        assertEquals("SohBat 0.1", APP_VERSION_LABEL)
+    }
+
     @Test fun callUiDefaultsAreHonest() {
         val ui = CallUiState()
         assertTrue(ui.participants.isEmpty())

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Starting window before the first Compose frame: the app's own charcoal
+     ground with the SohBat logo centred, so a cold start never flashes
+     white. The dark logo variant blends into the ground. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/sohbat_charcoal" />
+    <item
+        android:width="132dp"
+        android:height="132dp"
+        android:gravity="center"
+        android:drawable="@drawable/sohbat_logo_dark" />
+</layer-list>

@@ -24,11 +24,9 @@ object SohBatLog {
     @Volatile private var appVersion: String = "0.1"
 
     fun init(context: Context) {
-        runCatching {
-            file = File(context.filesDir, "sohbat.log")
-            appVersion = context.packageManager
-                .getPackageInfo(context.packageName, 0).versionName ?: "0.1"
-        }
+        // Cold-start cheap: no PackageManager binder call here. The app
+        // version is 0.1 by product decision and lives in one constant.
+        runCatching { file = File(context.filesDir, "sohbat.log") }
         installCrashHandler()
     }
 
