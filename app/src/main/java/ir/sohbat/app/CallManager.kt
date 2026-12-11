@@ -58,6 +58,9 @@ data class ParticipantUi(
 data class CallUiState(
     val state: CallState = CallState.IDLE,
     val channelName: String = "",
+    val channelId: String = "",
+    /** False for listen-only members; the LiveKit token cannot publish. */
+    val canSpeak: Boolean = true,
     val participants: List<ParticipantUi> = emptyList(),
     val muted: Boolean = false,
     val deafened: Boolean = false,
@@ -307,7 +310,9 @@ object CallManager {
             }
             leaveInternal(stopService = false)
             val gen = ++generation
-            _ui.value = CallUiState(state = CallState.CONNECTING, channelName = channel.name, muted = startMuted)
+            _ui.value = CallUiState(state = CallState.CONNECTING, channelName = channel.name,
+                channelId = channel.id, canSpeak = token.canSpeak,
+                muted = startMuted || !token.canSpeak)
             try {
                 // Foreground service first, while still in foreground.
                 ContextCompat.startForegroundService(
@@ -332,12 +337,13 @@ object CallManager {
                     runCatching { r.release() }
                     return
                 }
-                r.localParticipant.setMicrophoneEnabled(!startMuted)
+                r.localParticipant.setMicrophoneEnabled(!startMuted && token.canSpeak)
                 localIdentity = r.localParticipant.identity?.value
                     ?: r.localParticipant.sid?.value
                 attachLevelSink(r)
                 _ui.value = _ui.value.copy(state = CallState.CONNECTED, error = null,
-                    muted = startMuted, startedAtMillis = System.currentTimeMillis())
+                    muted = startMuted || !token.canSpeak,
+                    startedAtMillis = System.currentTimeMillis())
                 SohBatLog.log("call_connected", "channel=${channel.id}")
                 refreshParticipants(r)
                 startPolling(r)
@@ -350,6 +356,7 @@ object CallManager {
                 _ui.value = CallUiState(
                     state = CallState.ERROR,
                     channelName = channel.name,
+                    channelId = channel.id,
                     error = "اتصال صدا برقرار نشد. اینترنت را بررسی کن و دوباره تلاش کن.",
                 )
                 throw e
@@ -495,7 +502,10 @@ object CallManager {
 
     fun setMuted(muted: Boolean) {
         val r = room ?: return
-        _ui.value = _ui.value.copy(muted = muted)
+        // Listen-only: the token cannot publish, so unmuting is refused
+        // here too instead of showing a live mic that sends nothing.
+        val effective = muted || !_ui.value.canSpeak
+        _ui.value = _ui.value.copy(muted = effective)
         scope.launch {
             // Serialised: rapid taps must not race publish/unpublish, and
             // the last desired state is what gets applied.

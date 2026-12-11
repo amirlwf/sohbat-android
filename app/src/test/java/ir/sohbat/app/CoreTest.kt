@@ -219,4 +219,25 @@ class CoreTest {
         assertEquals("نامشخص", ui.quality)
         assertTrue(!ui.muted && !ui.deafened)
     }
+
+    @Test fun permissionDefaultsMatchServer() {
+        val defaults = MemberPermissions()
+        assertTrue(defaults.sendMessages && defaults.joinVoice && defaults.speak)
+        assertTrue(!defaults.createInvites)
+        assertTrue(!defaults.deleteOthersMessages)
+        assertTrue(!defaults.manageChannels)
+        val all = MemberPermissions.ALL
+        assertTrue(all.sendMessages && all.joinVoice && all.speak &&
+            all.createInvites && all.deleteOthersMessages && all.manageChannels)
+    }
+    @Test fun chatEditMergeAndRemove() {
+        val original = chatMessage("a", 1)
+        val edited = original.copy(body = "تازه", editedAt = "2026-12-11T00:00:00Z")
+        val merged = ChatMessages.merge(listOf(original, chatMessage("b", 2)), listOf(edited))
+        assertEquals(2, merged.size)
+        assertEquals("تازه", merged[0].body)
+        assertEquals("2026-12-11T00:00:00Z", merged[0].editedAt)
+        assertEquals(listOf("b"), ChatMessages.remove(merged, "a").map { it.id })
+        assertEquals(merged, ChatMessages.remove(merged, "missing"))
+    }
 }

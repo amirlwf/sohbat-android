@@ -14,15 +14,39 @@ data class User(
 ) {
     val isAdmin get() = role == "admin"
 }
-data class Community(val id: String, val name: String, val memberCount: Int)
+data class MemberPermissions(
+    val sendMessages: Boolean = true,
+    val joinVoice: Boolean = true,
+    val speak: Boolean = true,
+    val createInvites: Boolean = false,
+    val deleteOthersMessages: Boolean = false,
+    val manageChannels: Boolean = false,
+) {
+    companion object {
+        val ALL = MemberPermissions(true, true, true, true, true, true)
+    }
+}
+
+data class Community(
+    val id: String, val name: String, val memberCount: Int,
+    val myPermissions: MemberPermissions = MemberPermissions(),
+)
+data class CommunityMember(
+    val user: User, val membershipRole: String,
+    val permissions: MemberPermissions?,
+)
+data class InviteStatus(
+    val id: String, val createdAt: String, val expiresAt: String, val active: Boolean,
+)
 data class Channel(val id: String, val communityId: String, val name: String, val type: String)
-data class VoiceToken(val url: String, val token: String, val room: String)
+data class VoiceToken(val url: String, val token: String, val room: String, val canSpeak: Boolean = true)
 
 data class ChatMessage(
     val id: String, val seq: Long, val channelId: String,
     val authorId: String, val authorName: String,
     val authorHasAvatar: Boolean, val authorAvatarVersion: Int,
     val body: String, val createdAt: String,
+    val editedAt: String? = null,
 )
 
 /** Pure chat list logic: dedupe by id (polling can repeat the send
@@ -38,6 +62,8 @@ object ChatMessages {
         val sorted = byId.values.sortedBy { it.seq }
         return if (sorted.size > MAX_KEPT) sorted.takeLast(MAX_KEPT) else sorted
     }
+    fun remove(existing: List<ChatMessage>, messageId: String): List<ChatMessage> =
+        existing.filter { it.id != messageId }
     fun isSendable(draft: String): Boolean =
         draft.trim().isNotEmpty() && draft.trim().length <= MAX_CHARS
 }
@@ -179,7 +205,12 @@ class Api(private val prefs: Prefs) {
                             "not_text_channel" -> "این کانال متنی نیست."
                             "forbidden" -> "عضو این جمع نیستی."
                             "channel_not_found" -> "کانال پیدا نشد."
-                            "rate_limited" -> "پیام‌های زیادی پشت سر هم فرستادی؛ کمی صبر کن."
+                            "rate_limited" -> "درخواست‌های زیادی پشت سر هم آمد؛ کمی صبر کن."
+                            "permission_denied" -> "مجوز این کار را نداری."
+                            "admin_protected" -> "ادمین سرور قابل محدود کردن نیست."
+                            "last_member" -> "تنها عضو این جمع هستی."
+                            "message_not_found" -> "پیام پیدا نشد."
+                            "member_not_found" -> "این کاربر عضو این جمع نیست."
                             else -> "خطای سرور ($code)"
                         }
                     }
@@ -216,12 +247,11 @@ class Api(private val prefs: Prefs) {
 
     suspend fun communities(): List<Community> {
         val arr = request("GET", "/api/communities").optJSONArray("communities") ?: return emptyList()
-        return List(arr.length()) { i -> arr.getJSONObject(i).let {
-            Community(it.optString("id"), it.optString("name"), it.optInt("memberCount")) } }
+        return List(arr.length()) { i -> community(arr.getJSONObject(i)) }
     }
     suspend fun createCommunity(name: String): Community {
-        val c = request("POST", "/api/communities", JSONObject().put("name", name)).getJSONObject("community")
-        return Community(c.optString("id"), c.optString("name"), c.optInt("memberCount"))
+        return community(request("POST", "/api/communities",
+            JSONObject().put("name", name)).getJSONObject("community"))
     }
     suspend fun channels(communityId: String): List<Channel> {
         val arr = request("GET", "/api/communities/$communityId/channels").optJSONArray("channels") ?: return emptyList()
@@ -239,9 +269,98 @@ class Api(private val prefs: Prefs) {
     suspend fun joinInvite(code: String): Community {
         val clean = code.trim().substringAfterLast('/').substringBefore('?')
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val c = request("POST", "/api/invites/$encoded/join", JSONObject()).getJSONObject("community")
-        return Community(c.optString("id"), c.optString("name"), c.optInt("memberCount"))
+        return community(request("POST", "/api/invites/$encoded/join", JSONObject())
+            .getJSONObject("community"))
     }
+    private fun permissions(o: JSONObject?): MemberPermissions {
+        if (o == null) return MemberPermissions()
+        return MemberPermissions(
+            sendMessages = o.optBoolean("sendMessages", true),
+            joinVoice = o.optBoolean("joinVoice", true),
+            speak = o.optBoolean("speak", true),
+            createInvites = o.optBoolean("createInvites"),
+            deleteOthersMessages = o.optBoolean("deleteOthersMessages"),
+            manageChannels = o.optBoolean("manageChannels"),
+        )
+    }
+    private fun community(o: JSONObject) = Community(
+        o.optString("id"), o.optString("name"), o.optInt("memberCount"),
+        permissions(o.optJSONObject("myPermissions")),
+    )
+    private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+
+    suspend fun renameCommunity(id: String, name: String): Community =
+        community(request("PATCH", "/api/communities/${enc(id)}",
+            JSONObject().put("name", name)).getJSONObject("community"))
+    suspend fun deleteCommunity(id: String) {
+        request("DELETE", "/api/communities/${enc(id)}")
+    }
+    suspend fun renameChannel(id: String, name: String): Channel {
+        val c = request("PATCH", "/api/channels/${enc(id)}",
+            JSONObject().put("name", name)).getJSONObject("channel")
+        return Channel(c.optString("id"), c.optString("communityId"), c.optString("name"), c.optString("type"))
+    }
+    suspend fun deleteChannel(id: String) {
+        request("DELETE", "/api/channels/${enc(id)}")
+    }
+    suspend fun members(communityId: String): List<CommunityMember> {
+        val arr = request("GET", "/api/communities/${enc(communityId)}/members")
+            .optJSONArray("members") ?: return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            CommunityMember(
+                user = user(o.getJSONObject("user")),
+                membershipRole = o.optString("membershipRole", "member"),
+                permissions = o.optJSONObject("permissions")?.let { permissions(it) },
+            )
+        }
+    }
+    suspend fun setPermissions(communityId: String, userId: String, p: MemberPermissions) {
+        request(
+            "PATCH",
+            "/api/communities/${enc(communityId)}/members/${enc(userId)}/permissions",
+            JSONObject()
+                .put("sendMessages", p.sendMessages).put("joinVoice", p.joinVoice)
+                .put("speak", p.speak).put("createInvites", p.createInvites)
+                .put("deleteOthersMessages", p.deleteOthersMessages)
+                .put("manageChannels", p.manageChannels),
+        )
+    }
+    suspend fun removeMember(communityId: String, userId: String) {
+        request("DELETE", "/api/communities/${enc(communityId)}/members/${enc(userId)}")
+    }
+    suspend fun leaveCommunity(communityId: String) {
+        request("POST", "/api/communities/${enc(communityId)}/leave", JSONObject())
+    }
+    suspend fun invites(communityId: String): List<InviteStatus> {
+        val arr = request("GET", "/api/communities/${enc(communityId)}/invites")
+            .optJSONArray("invites") ?: return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            InviteStatus(o.optString("id"), o.optString("createdAt"),
+                o.optString("expiresAt"), o.optBoolean("active"))
+        }
+    }
+    suspend fun deleteInvite(communityId: String, inviteId: String) {
+        request("DELETE", "/api/communities/${enc(communityId)}/invites/${enc(inviteId)}")
+    }
+    suspend fun editMessage(channelId: String, messageId: String, body: String): ChatMessage =
+        chatMessage(request(
+            "PATCH", "/api/channels/${enc(channelId)}/messages/${enc(messageId)}",
+            JSONObject().put("body", body.trim()),
+        ).getJSONObject("message"))
+    suspend fun deleteMessage(channelId: String, messageId: String) {
+        request("DELETE", "/api/channels/${enc(channelId)}/messages/${enc(messageId)}")
+    }
+    suspend fun updateDisplayName(displayName: String): User =
+        user(request("PATCH", "/api/me",
+            JSONObject().put("displayName", displayName.trim())).getJSONObject("user"))
+            .also { prefs.cachedUser = it }
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        request("POST", "/api/me/password", JSONObject()
+            .put("currentPassword", currentPassword).put("newPassword", newPassword))
+    }
+
     private fun chatMessage(o: JSONObject): ChatMessage {
         val author = o.optJSONObject("author") ?: JSONObject()
         return ChatMessage(
@@ -252,6 +371,7 @@ class Api(private val prefs: Prefs) {
             authorHasAvatar = author.optBoolean("hasAvatar"),
             authorAvatarVersion = author.optInt("avatarVersion"),
             body = o.optString("body"), createdAt = o.optString("createdAt"),
+            editedAt = o.optString("editedAt").ifBlank { null },
         )
     }
 
@@ -280,7 +400,8 @@ class Api(private val prefs: Prefs) {
 
     suspend fun voiceToken(channelId: String): VoiceToken {
         val r = request("POST", "/api/voice/$channelId/token", JSONObject())
-        return VoiceToken(r.getString("url"), r.getString("token"), r.optString("room"))
+        return VoiceToken(r.getString("url"), r.getString("token"), r.optString("room"),
+            r.optBoolean("canSpeak", true))
     }
 
     /** Avatar contract with the chosen server: binary image body up,

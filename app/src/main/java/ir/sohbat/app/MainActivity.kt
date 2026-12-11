@@ -30,11 +30,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -70,6 +72,11 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.Link
@@ -89,6 +96,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -288,6 +297,7 @@ private fun SohBatRoot() {
     var loading by remember { mutableStateOf(prefs.token != null && user == null) }
     var chatChannel by remember { mutableStateOf<Channel?>(null) }
     var chatCommunityName by remember { mutableStateOf("") }
+    var chatPermissions by remember { mutableStateOf(MemberPermissions()) }
     var micGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
@@ -426,6 +436,7 @@ private fun SohBatRoot() {
                 s == Screen.AUTH.name || user == null ->
                     AuthScreen(prefs, api) { u -> user = u; screen = Screen.HOME }
                 s == Screen.SETTINGS.name -> SettingsScreen(prefs, api, user!!,
+                    onUserUpdated = { user = it },
                     onBack = { screen = Screen.HOME },
                     onLogout = {
                         CallManager.leave(); prefs.token = null; prefs.cachedUser = null
@@ -434,14 +445,16 @@ private fun SohBatRoot() {
                 s == Screen.CHAT.name && chatChannel != null -> ChatScreen(
                     api = api, user = user!!, channel = chatChannel!!,
                     communityName = chatCommunityName,
+                    permissions = if (user!!.isAdmin) MemberPermissions.ALL else chatPermissions,
                     onBack = { screen = Screen.HOME },
                 )
                 else -> HomeScreen(prefs, api, user!!, micGranted,
                     onRequestMic = { requestCallPermissions() },
                     onSettings = { screen = Screen.SETTINGS },
-                    onOpenChat = { channel, communityName ->
+                    onOpenChat = { channel, communityName, permissions ->
                         chatChannel = channel
                         chatCommunityName = communityName
+                        chatPermissions = permissions
                         screen = Screen.CHAT
                     })
             }
@@ -1099,7 +1112,7 @@ private fun LocalVoiceBars() {
 private fun HomeScreen(
     prefs: Prefs, api: Api, user: User, micGranted: Boolean,
     onRequestMic: () -> Unit, onSettings: () -> Unit,
-    onOpenChat: (Channel, String) -> Unit,
+    onOpenChat: (Channel, String, MemberPermissions) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1123,11 +1136,49 @@ private fun HomeScreen(
     var input by remember { mutableStateOf("") }
     var channelType by remember { mutableStateOf("voice") }
     var inviteCode by remember { mutableStateOf<String?>(null) }
+    // Management UI state. Confirmations carry their action so every
+    // destructive path goes through the same clear dialog.
+    var confirmTitle by remember { mutableStateOf<String?>(null) }
+    var confirmBody by remember { mutableStateOf("") }
+    var confirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var renameKind by remember { mutableStateOf<String?>(null) }
+    var renameId by remember { mutableStateOf("") }
+    var renameInput by remember { mutableStateOf("") }
+    var membersFor by remember { mutableStateOf<Community?>(null) }
+    var invitesFor by remember { mutableStateOf<Community?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    fun confirm(title: String, body: String, action: () -> Unit) {
+        confirmTitle = title; confirmBody = body; confirmAction = action
+    }
+    fun manage(action: suspend () -> Unit, done: () -> Unit = {}) {
+        busy = true; error = null
+        scope.launch {
+            runCatching { action() }
+                .onSuccess { done(); refresh() }
+                .onFailure { error = it.message ?: "انجام نشد." }
+            busy = false
+        }
+    }
 
     fun loadChannels(communityId: String) {
         scope.launch {
             val list = runCatching { api.channels(communityId) }.getOrNull() ?: return@launch
             channelsByCommunity = channelsByCommunity + (communityId to list)
+            // If the voice channel we are in was deleted (by anyone),
+            // leave the call cleanly instead of talking into a ghost room.
+            val activeChannelId = CallManager.ui.value.channelId
+            if (activeChannelId.isNotBlank() &&
+                CallManager.ui.value.state != CallState.IDLE &&
+                communities.isNotEmpty() &&
+                communities.all { it.id in channelsByCommunity } &&
+                channelsByCommunity.values.none { channels ->
+                    channels.any { it.id == activeChannelId }
+                }
+            ) {
+                CallManager.leave()
+                notice = "کانال صوتی حذف شد و تماس پایان یافت."
+            }
         }
     }
     fun refresh() {
@@ -1135,6 +1186,14 @@ private fun HomeScreen(
         scope.launch {
             runCatching { api.communities() }.onSuccess { list ->
                 communities = list
+                if (selected != null && list.none { it.id == selected!!.id }) {
+                    selected = null
+                }
+                // Keep the selected copy fresh so permission changes and
+                // renames show without reopening the card.
+                selected?.let { current ->
+                    selected = list.firstOrNull { it.id == current.id } ?: selected
+                }
                 // Auto-open only the first time; afterwards a closed
                 // community stays closed until the user taps it.
                 if (!autoSelected) {
@@ -1221,6 +1280,19 @@ private fun HomeScreen(
             }
         }
         error?.let { item { ErrorNote(it) } }
+        notice?.let { item {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .background(Teal.copy(alpha = 0.14f))
+                .border(1.dp, Teal.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(it, color = Bone, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = { notice = null }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "بستن", tint = Muted)
+                }
+            }
+        } }
         if (call.state != CallState.IDLE) {
             item { CallPanel(prefs, call) }
         }
@@ -1301,6 +1373,74 @@ private fun HomeScreen(
                             Text("${c.memberCount} عضو", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (active) Text("انتخاب شده", color = Saffron, style = MaterialTheme.typography.labelMedium)
+                        Box {
+                            var menuOpen by remember(c.id) { mutableStateOf(false) }
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "مدیریت جمع ${c.name}", tint = Muted)
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false },
+                                containerColor = SurfaceHigh) {
+                                DropdownMenuItem(
+                                    text = { Text("اعضا و مجوزها", color = Bone) },
+                                    leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null, tint = Teal) },
+                                    onClick = { menuOpen = false; membersFor = c },
+                                    modifier = Modifier.heightIn(min = 48.dp))
+                                if (user.isAdmin) {
+                                    DropdownMenuItem(
+                                        text = { Text("تغییر نام جمع", color = Bone) },
+                                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Muted) },
+                                        onClick = {
+                                            menuOpen = false
+                                            renameKind = "community"; renameId = c.id; renameInput = c.name
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp))
+                                    DropdownMenuItem(
+                                        text = { Text("دعوت‌ها", color = Bone) },
+                                        leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, tint = Muted) },
+                                        onClick = { menuOpen = false; invitesFor = c },
+                                        modifier = Modifier.heightIn(min = 48.dp))
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("ترک جمع", color = Bone) },
+                                    leadingIcon = { Icon(Icons.Filled.ExitToApp, contentDescription = null, tint = Muted) },
+                                    onClick = {
+                                        menuOpen = false
+                                        confirm("ترک جمع", "از جمع «${c.name}» بیرون می‌روی و دیگر به کانال‌ها و چتش دسترسی نداری.") {
+                                            if (CallManager.ui.value.channelId.isNotBlank() &&
+                                                channelsByCommunity[c.id].orEmpty()
+                                                    .any { it.id == CallManager.ui.value.channelId }
+                                            ) CallManager.leave()
+                                            manage({ api.leaveCommunity(c.id) }) {
+                                                if (selected?.id == c.id) selected = null
+                                                notice = "از جمع «${c.name}» بیرون رفتی."
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp))
+                                if (user.isAdmin) {
+                                    DropdownMenuItem(
+                                        text = { Text("حذف جمع", color = Danger) },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Danger) },
+                                        onClick = {
+                                            menuOpen = false
+                                            confirm(
+                                                "حذف جمع",
+                                                "جمع «${c.name}» با همه کانال‌ها، پیام‌ها، اعضا و دعوت‌هایش برای همیشه حذف می‌شود. برگشتی ندارد.",
+                                            ) {
+                                                if (channelsByCommunity[c.id].orEmpty()
+                                                        .any { it.id == CallManager.ui.value.channelId }
+                                                ) CallManager.leave()
+                                                manage({ api.deleteCommunity(c.id) }) {
+                                                    if (selected?.id == c.id) selected = null
+                                                    channelsByCommunity = channelsByCommunity - c.id
+                                                    notice = "جمع «${c.name}» حذف شد."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp))
+                                }
+                            }
+                        }
                     }
                     if (active) {
                         Spacer(Modifier.height(16.dp))
@@ -1316,7 +1456,7 @@ private fun HomeScreen(
                                     .border(1.dp, StrokeC, RoundedCornerShape(16.dp))
                                     .then(
                                         if (ch.type == "text") Modifier.clickable {
-                                            onOpenChat(ch, c.name)
+                                            onOpenChat(ch, c.name, c.myPermissions)
                                         } else Modifier
                                     )
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1329,12 +1469,66 @@ private fun HomeScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(ch.name, style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(if (ch.type == "voice") "کانال صدا" else "کانال متن",
+                                    Text(
+                                        when {
+                                            ch.type == "voice" && !c.myPermissions.joinVoice ->
+                                                "کانال صدا، مجوز ورود نداری"
+                                            ch.type == "voice" && !c.myPermissions.speak ->
+                                                "کانال صدا، فقط شنونده‌ای"
+                                            ch.type == "voice" -> "کانال صدا"
+                                            !c.myPermissions.sendMessages ->
+                                                "کانال متن، فقط خواندنی"
+                                            else -> "کانال متن"
+                                        },
                                         color = Muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (c.myPermissions.manageChannels) {
+                                    Box {
+                                        var channelMenuOpen by remember(ch.id) { mutableStateOf(false) }
+                                        IconButton(onClick = { channelMenuOpen = true },
+                                            modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Filled.MoreVert,
+                                                contentDescription = "مدیریت کانال ${ch.name}", tint = Muted)
+                                        }
+                                        DropdownMenu(expanded = channelMenuOpen,
+                                            onDismissRequest = { channelMenuOpen = false },
+                                            containerColor = SurfaceHigh) {
+                                            DropdownMenuItem(
+                                                text = { Text("تغییر نام کانال", color = Bone) },
+                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Muted) },
+                                                onClick = {
+                                                    channelMenuOpen = false
+                                                    renameKind = "channel"; renameId = ch.id; renameInput = ch.name
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp))
+                                            DropdownMenuItem(
+                                                text = { Text("حذف کانال", color = Danger) },
+                                                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Danger) },
+                                                onClick = {
+                                                    channelMenuOpen = false
+                                                    confirm(
+                                                        "حذف کانال",
+                                                        if (ch.type == "text")
+                                                            "کانال «${ch.name}» و همه پیام‌هایش برای همیشه حذف می‌شود."
+                                                        else
+                                                            "کانال صوتی «${ch.name}» حذف می‌شود و تماس داخلش پایان می‌یابد.",
+                                                    ) {
+                                                        if (CallManager.ui.value.channelId == ch.id) {
+                                                            CallManager.leave()
+                                                        }
+                                                        manage({ api.deleteChannel(ch.id) }) {
+                                                            notice = "کانال «${ch.name}» حذف شد."
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp))
+                                        }
+                                    }
                                 }
                                 if (ch.type == "voice") {
                                     Button(
-                                        enabled = !busy && micGranted && call.state == CallState.IDLE,
+                                        enabled = !busy && micGranted && call.state == CallState.IDLE &&
+                                            c.myPermissions.joinVoice,
                                         modifier = Modifier.height(48.dp),
                                         shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron,
@@ -1362,7 +1556,7 @@ private fun HomeScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Teal, contentColor = Charcoal),
-                                        onClick = { onOpenChat(ch, c.name) },
+                                        onClick = { onOpenChat(ch, c.name, c.myPermissions) },
                                     ) {
                                         Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(5.dp)); Text("گفتگو")
@@ -1371,31 +1565,138 @@ private fun HomeScreen(
                             }
                         }
                         Spacer(Modifier.height(12.dp))
-                        if (user.isAdmin) {
+                        if (c.myPermissions.manageChannels || c.myPermissions.createInvites) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { dialog = "channel"; input = ""; channelType = "voice" },
-                                    modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
-                                    Icon(Icons.Filled.Add, contentDescription = null, tint = Bone, modifier = Modifier.size(19.dp))
-                                    Spacer(Modifier.width(5.dp)); Text("کانال تازه", color = Bone)
-                                }
-                                OutlinedButton(onClick = {
-                                    scope.launch {
-                                        runCatching { api.createInvite(c.id) }
-                                            .onSuccess { inviteCode = it }
-                                            .onFailure { error = it.message }
+                                if (c.myPermissions.manageChannels) {
+                                    OutlinedButton(onClick = { dialog = "channel"; input = ""; channelType = "voice" },
+                                        modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, tint = Bone, modifier = Modifier.size(19.dp))
+                                        Spacer(Modifier.width(5.dp)); Text("کانال تازه", color = Bone)
                                     }
-                                }, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
-                                    Icon(Icons.Filled.Link, contentDescription = null, tint = Bone, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(5.dp)); Text("کد دعوت", color = Bone)
+                                }
+                                if (c.myPermissions.createInvites) {
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            runCatching { api.createInvite(c.id) }
+                                                .onSuccess { inviteCode = it }
+                                                .onFailure { error = it.message }
+                                        }
+                                    }, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                                        Icon(Icons.Filled.Link, contentDescription = null, tint = Bone, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(5.dp)); Text("کد دعوت", color = Bone)
+                                    }
                                 }
                             }
                         } else {
-                            Text("ساخت کانال و دعوت با ادمین است.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            Text("مجوز ساخت کانال و دعوت را نداری؛ ادمین می‌تواند از بخش اعضا و مجوزها بهت بدهد.",
+                                color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
         }
+    }
+
+    confirmTitle?.let { title ->
+        AlertDialog(
+            onDismissRequest = { confirmTitle = null; confirmAction = null },
+            containerColor = SurfaceC,
+            title = { Text(title, color = Bone, style = MaterialTheme.typography.titleLarge) },
+            text = { Text(confirmBody, color = Muted, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        val action = confirmAction
+                        confirmTitle = null; confirmAction = null
+                        action?.invoke()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("بله، انجام شود") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmTitle = null; confirmAction = null },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو", color = Muted) }
+            },
+        )
+    }
+
+    renameKind?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { renameKind = null },
+            containerColor = SurfaceC,
+            title = {
+                Text(if (kind == "community") "تغییر نام جمع" else "تغییر نام کانال",
+                    color = Bone, style = MaterialTheme.typography.titleLarge)
+            },
+            text = {
+                SohBatField(renameInput, { renameInput = it }, "نام تازه", Icons.Filled.Edit)
+            },
+            confirmButton = {
+                Button(
+                    enabled = renameInput.isNotBlank() && !busy,
+                    onClick = {
+                        val id = renameId
+                        val name = renameInput.trim()
+                        renameKind = null
+                        manage({
+                            if (kind == "community") api.renameCommunity(id, name)
+                            else api.renameChannel(id, name)
+                        }) { notice = "نام عوض شد." }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("ذخیره") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameKind = null },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو", color = Muted) }
+            },
+        )
+    }
+
+    membersFor?.let { community ->
+        MembersDialog(
+            api = api, community = community, me = user,
+            onDismiss = { membersFor = null },
+            onChanged = { refresh() },
+            onConfirmRemove = { member ->
+                confirm(
+                    "حذف عضو",
+                    "«${member.user.displayName}» از جمع «${community.name}» حذف می‌شود و دیگر به کانال‌ها و چتش دسترسی ندارد.",
+                ) {
+                    manage({ api.removeMember(community.id, member.user.id) }) {
+                        notice = "«${member.user.displayName}» از جمع حذف شد."
+                    }
+                    membersFor = null
+                }
+            },
+            onError = { error = it },
+        )
+    }
+
+    invitesFor?.let { community ->
+        InvitesDialog(
+            api = api, community = community,
+            onDismiss = { invitesFor = null },
+            onCreate = {
+                scope.launch {
+                    runCatching { api.createInvite(community.id) }
+                        .onSuccess { inviteCode = it }
+                        .onFailure { error = it.message }
+                }
+            },
+            onConfirmRevoke = { invite ->
+                confirm("لغو دعوت", "این کد دعوت دیگر کار نمی‌کند و کسی با آن عضو جمع نمی‌شود.") {
+                    manage({ api.deleteInvite(community.id, invite.id) }) {
+                        notice = "دعوت لغو شد."
+                    }
+                    invitesFor = null
+                }
+            },
+            onError = { error = it },
+        )
     }
 
     inviteCode?.let { code ->
@@ -1503,6 +1804,276 @@ private fun HomeScreen(
         )
     }
 }
+@Composable
+private fun PermissionSwitch(
+    title: String, hint: String, checked: Boolean, enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (enabled) Bone else Muted,
+                style = MaterialTheme.typography.bodyLarge)
+            Text(hint, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            checked = checked, onCheckedChange = onChange, enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = OnSaffron, checkedTrackColor = Saffron,
+                uncheckedThumbColor = Muted, uncheckedTrackColor = SurfaceHigh,
+                uncheckedBorderColor = StrokeC,
+            ),
+            modifier = Modifier.heightIn(min = 48.dp),
+        )
+    }
+}
+
+/**
+ * Members and their per-community permissions. The admin flips real
+ * server-enforced switches; an ordinary member sees the roster and only
+ * their own permissions, read-only.
+ */
+@Composable
+private fun MembersDialog(
+    api: Api, community: Community, me: User,
+    onDismiss: () -> Unit, onChanged: () -> Unit,
+    onConfirmRemove: (CommunityMember) -> Unit, onError: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var members by remember(community.id) { mutableStateOf<List<CommunityMember>?>(null) }
+    var expandedId by remember { mutableStateOf<String?>(null) }
+    var savingId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(community.id) {
+        runCatching { api.members(community.id) }
+            .onSuccess { members = it }
+            .onFailure { onError(it.message ?: "اعضا گرفته نشد."); onDismiss() }
+    }
+
+    fun updatePermissions(member: CommunityMember, updated: MemberPermissions) {
+        val previous = members ?: return
+        members = previous.map {
+            if (it.user.id == member.user.id) it.copy(permissions = updated) else it
+        }
+        savingId = member.user.id
+        scope.launch {
+            runCatching { api.setPermissions(community.id, member.user.id, updated) }
+                .onSuccess { onChanged() }
+                .onFailure {
+                    members = previous
+                    onError(it.message ?: "مجوز ذخیره نشد.")
+                }
+            savingId = null
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceC,
+        title = {
+            Text("اعضای ${community.name}", color = Bone,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        text = {
+            val list = members
+            if (list == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = Saffron, modifier = Modifier.size(22.dp),
+                        strokeWidth = 3.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("در حال گرفتن اعضا", color = Muted)
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(list, key = { _, m -> m.user.id }) { _, member ->
+                        val isMe = member.user.id == me.id
+                        val expanded = expandedId == member.user.id
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(Charcoal)
+                                .border(1.dp, StrokeC, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(member.user.displayName, size = 42,
+                                    userId = if (member.user.hasAvatar) member.user.id else null,
+                                    refreshKey = member.user.avatarVersion)
+                                Spacer(Modifier.width(11.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        member.user.displayName + if (isMe) " (تو)" else "",
+                                        color = Bone, style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        when {
+                                            member.user.isAdmin -> "ادمین سرور، همه مجوزها"
+                                            member.membershipRole == "owner" -> "سازنده جمع"
+                                            else -> "عضو جمع"
+                                        },
+                                        color = if (member.user.isAdmin) Saffron else Muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (member.permissions != null) {
+                                    TextButton(
+                                        onClick = {
+                                            expandedId = if (expanded) null else member.user.id
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(if (expanded) "بستن" else "مجوزها", color = Teal)
+                                    }
+                                }
+                            }
+                            val permissions = member.permissions
+                            if (expanded && permissions != null) {
+                                val editable = me.isAdmin && !member.user.isAdmin &&
+                                    savingId != member.user.id
+                                Spacer(Modifier.height(6.dp))
+                                PermissionSwitch("ارسال پیام متنی", "در کانال‌های متنی پیام بفرستد.",
+                                    permissions.sendMessages, editable) {
+                                    updatePermissions(member, permissions.copy(sendMessages = it))
+                                }
+                                PermissionSwitch("ورود به کانال صوتی", "وارد تماس صوتی شود.",
+                                    permissions.joinVoice, editable) {
+                                    updatePermissions(member, permissions.copy(joinVoice = it))
+                                }
+                                PermissionSwitch("صحبت کردن", "خاموش یعنی فقط شنونده است.",
+                                    permissions.speak, editable) {
+                                    updatePermissions(member, permissions.copy(speak = it))
+                                }
+                                PermissionSwitch("ساخت دعوت", "کد دعوت برای عضو تازه بسازد.",
+                                    permissions.createInvites, editable) {
+                                    updatePermissions(member, permissions.copy(createInvites = it))
+                                }
+                                PermissionSwitch("حذف پیام دیگران", "پیام بقیه را در چت حذف کند.",
+                                    permissions.deleteOthersMessages, editable) {
+                                    updatePermissions(member,
+                                        permissions.copy(deleteOthersMessages = it))
+                                }
+                                PermissionSwitch("مدیریت کانال‌ها", "کانال بسازد، نامش را عوض کند یا حذفش کند.",
+                                    permissions.manageChannels, editable) {
+                                    updatePermissions(member, permissions.copy(manageChannels = it))
+                                }
+                                if (member.user.isAdmin) {
+                                    Text("مجوزهای ادمین سرور قابل محدود کردن نیست.",
+                                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                                } else if (!me.isAdmin) {
+                                    Text("فقط ادمین می‌تواند مجوزها را عوض کند.",
+                                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (me.isAdmin && !member.user.isAdmin && !isMe) {
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = { onConfirmRemove(member) },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Icon(Icons.Filled.PersonRemove, contentDescription = null,
+                                            tint = Danger, modifier = Modifier.size(19.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("حذف از جمع", color = Danger)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("بستن", color = Bone)
+            }
+        },
+    )
+}
+
+@Composable
+private fun InvitesDialog(
+    api: Api, community: Community,
+    onDismiss: () -> Unit, onCreate: () -> Unit,
+    onConfirmRevoke: (InviteStatus) -> Unit, onError: (String) -> Unit,
+) {
+    var invites by remember(community.id) { mutableStateOf<List<InviteStatus>?>(null) }
+    LaunchedEffect(community.id) {
+        runCatching { api.invites(community.id) }
+            .onSuccess { invites = it }
+            .onFailure { onError(it.message ?: "دعوت‌ها گرفته نشد."); onDismiss() }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceC,
+        title = { Text("دعوت‌های ${community.name}", color = Bone,
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                Text("خود کدها روی سرور نگه داشته نمی‌شوند؛ فقط وضعیت و تاریخ پایانشان اینجاست.",
+                    color = Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(12.dp))
+                val list = invites
+                when {
+                    list == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = Saffron,
+                            modifier = Modifier.size(22.dp), strokeWidth = 3.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text("در حال گرفتن دعوت‌ها", color = Muted)
+                    }
+                    list.isEmpty() -> Text("دعوتی ساخته نشده است.", color = Muted)
+                    else -> LazyColumn(
+                        Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(list, key = { _, invite -> invite.id }) { _, invite ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                    .background(Charcoal)
+                                    .border(1.dp, StrokeC, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(9.dp).clip(CircleShape)
+                                    .background(if (invite.active) Teal else Danger))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (invite.active) "دعوت فعال" else "دعوت تمام‌شده",
+                                        color = Bone, style = MaterialTheme.typography.bodyLarge)
+                                    Text("پایان: ${invite.expiresAt.take(10)}",
+                                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (invite.active) {
+                                    TextButton(onClick = { onConfirmRevoke(invite) },
+                                        modifier = Modifier.heightIn(min = 48.dp)) {
+                                        Text("لغو دعوت", color = Danger)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onCreate,
+                colors = ButtonDefaults.buttonColors(containerColor = Saffron, contentColor = OnSaffron),
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("دعوت تازه") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("بستن", color = Muted)
+            }
+        },
+    )
+}
+
 
 @Composable
 private fun CallTimerText(startedAtMillis: Long, state: CallState) {
@@ -1691,13 +2262,23 @@ private fun CallPanel(prefs: Prefs, call: CallUiState) {
                 Spacer(Modifier.height(18.dp))
                 call.participants.forEach { p -> ParticipantRow(p) }
             }
-            if (prefs.pushToTalk && call.state == CallState.CONNECTED) {
+            if (!call.canSpeak && call.state == CallState.CONNECTED) {
+                Spacer(Modifier.height(12.dp))
+                Text("مجوز صحبت کردن نداری؛ در این تماس فقط شنونده‌ای.",
+                    color = Saffron, style = MaterialTheme.typography.bodySmall)
+            }
+            if (prefs.pushToTalk && call.canSpeak && call.state == CallState.CONNECTED) {
                 Spacer(Modifier.height(18.dp))
                 PushToTalkButton(call.deafened, feedback)
             }
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!prefs.pushToTalk) {
+                if (!call.canSpeak) {
+                    CallControl(
+                        icon = Icons.Filled.MicOff, label = "فقط شنونده",
+                        active = true, modifier = Modifier.weight(1f),
+                    ) { }
+                } else if (!prefs.pushToTalk) {
                     MicCallControl(call.muted, Modifier.weight(1f), feedback)
                 }
                 CallControl(
@@ -1776,7 +2357,7 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Unit, onLogout: () -> Unit) {
+private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onUserUpdated: (User) -> Unit, onBack: () -> Unit, onLogout: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -1795,6 +2376,11 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
     var joinMuted by remember { mutableStateOf(prefs.joinMuted) }
     var feedbackOn by remember { mutableStateOf(prefs.feedback) }
     var noiseCancellation by remember { mutableStateOf(prefs.noiseCancellation) }
+    var displayName by remember(user.id) { mutableStateOf(user.displayName) }
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var repeatPassword by remember { mutableStateOf("") }
+    var accountBusy by remember { mutableStateOf(false) }
     var micSensitivity by remember { mutableStateOf(prefs.micSensitivity) }
     // Photo Picker: no storage permission needed on any Android version.
     // Picking opens the crop editor; nothing uploads before confirmation.
@@ -1936,6 +2522,60 @@ private fun SettingsScreen(prefs: Prefs, api: Api, user: User, onBack: () -> Uni
                     modifier = Modifier.weight(1f).heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) { Text("حذف عکس", color = Bone) }
+            }
+        }
+      }
+      item(key = "account") {
+        SettingsCard("حساب من") {
+            SohBatField(displayName, { displayName = it }, "نام نمایشی", Icons.Filled.Person)
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton("ذخیره نام", enabled = displayName.isNotBlank() &&
+                displayName.trim() != user.displayName && !accountBusy) {
+                accountBusy = true
+                scope.launch {
+                    runCatching { api.updateDisplayName(displayName) }
+                        .onSuccess {
+                            onUserUpdated(it)
+                            displayName = it.displayName
+                            status = "نام نمایشی ذخیره شد." to false
+                        }
+                        .onFailure { status = (it.message ?: "نام ذخیره نشد.") to true }
+                    accountBusy = false
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Text("تغییر رمز عبور", color = Bone, style = MaterialTheme.typography.bodyLarge)
+            Text("با تغییر رمز، بقیه دستگاه‌ها از حساب بیرون می‌روند و همین گوشی وارد می‌ماند.",
+                color = Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
+            SohBatField(currentPassword, { currentPassword = it }, "رمز فعلی",
+                Icons.Filled.Person, password = true)
+            Spacer(Modifier.height(12.dp))
+            SohBatField(newPassword, { newPassword = it }, "رمز تازه، دست‌کم ۸ حرف",
+                Icons.Filled.Person, password = true)
+            Spacer(Modifier.height(12.dp))
+            SohBatField(repeatPassword, { repeatPassword = it }, "تکرار رمز تازه",
+                Icons.Filled.Person, password = true)
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton("تغییر رمز", enabled = !accountBusy &&
+                currentPassword.isNotEmpty() && newPassword.length >= 8 &&
+                newPassword == repeatPassword) {
+                accountBusy = true
+                scope.launch {
+                    runCatching { api.changePassword(currentPassword, newPassword) }
+                        .onSuccess {
+                            currentPassword = ""; newPassword = ""; repeatPassword = ""
+                            status = "رمز عوض شد و بقیه دستگاه‌ها بیرون رفتند." to false
+                        }
+                        .onFailure { status = (it.message ?: "رمز عوض نشد.") to true }
+                    accountBusy = false
+                }
+            }
+            if (newPassword.isNotEmpty() && repeatPassword.isNotEmpty() &&
+                newPassword != repeatPassword) {
+                Spacer(Modifier.height(8.dp))
+                Text("رمز تازه و تکرارش یکی نیست.", color = Danger,
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
       }
@@ -2139,6 +2779,7 @@ private fun CallStrip() {
         }
         IconButton(
             onClick = { CallManager.setMuted(!call.muted) },
+            enabled = call.canSpeak,
             modifier = Modifier.size(48.dp),
         ) {
             Icon(
@@ -2153,8 +2794,12 @@ private fun CallStrip() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatBubble(message: ChatMessage, mine: Boolean, showAuthor: Boolean) {
+private fun ChatBubble(
+    message: ChatMessage, mine: Boolean, showAuthor: Boolean,
+    onLongPress: () -> Unit = {},
+) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.Start else Arrangement.End,
@@ -2174,6 +2819,7 @@ private fun ChatBubble(message: ChatMessage, mine: Boolean, showAuthor: Boolean)
         }
         Column(
             Modifier.fillMaxWidth(0.78f)
+                .combinedClickable(onClick = {}, onLongClick = onLongPress)
                 .clip(
                     RoundedCornerShape(
                         topStart = 18.dp, topEnd = 18.dp,
@@ -2201,8 +2847,12 @@ private fun ChatBubble(message: ChatMessage, mine: Boolean, showAuthor: Boolean)
             }
             Text(message.body, color = Bone, style = MaterialTheme.typography.bodyLarge)
             val time = formatChatTime(message.createdAt)
-            if (time.isNotBlank()) {
-                Text(time, color = Muted, style = MaterialTheme.typography.bodySmall,
+            val meta = listOfNotNull(
+                if (message.editedAt != null) "ویرایش‌شده" else null,
+                time.ifBlank { null },
+            ).joinToString("، ")
+            if (meta.isNotBlank()) {
+                Text(meta, color = Muted, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.align(Alignment.End))
             }
         }
@@ -2217,7 +2867,8 @@ private fun ChatBubble(message: ChatMessage, mine: Boolean, showAuthor: Boolean)
  */
 @Composable
 private fun ChatScreen(
-    api: Api, user: User, channel: Channel, communityName: String, onBack: () -> Unit,
+    api: Api, user: User, channel: Channel, communityName: String,
+    permissions: MemberPermissions, onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -2227,6 +2878,9 @@ private fun ChatScreen(
     var draft by remember(channel.id) { mutableStateOf("") }
     var sending by remember(channel.id) { mutableStateOf(false) }
     var hasOlder by remember(channel.id) { mutableStateOf(false) }
+    var menuFor by remember(channel.id) { mutableStateOf<ChatMessage?>(null) }
+    var editing by remember(channel.id) { mutableStateOf<ChatMessage?>(null) }
+    var confirmDelete by remember(channel.id) { mutableStateOf<ChatMessage?>(null) }
     var loadingOlder by remember(channel.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -2274,6 +2928,17 @@ private fun ChatScreen(
                         .lastOrNull()?.index?.let { it >= messages.size - 2 } ?: true
                     messages = ChatMessages.merge(messages, fresh)
                     if (nearBottom) scrollToBottom()
+                }
+                // Reconcile the latest page so edits and deletions by
+                // others show up too, not only brand-new messages.
+                val latest = runCatching { api.messages(channel.id, limit = 50) }
+                    .getOrNull()
+                if (latest != null && messages.isNotEmpty()) {
+                    val floor = latest.minOfOrNull { it.seq }
+                    val kept = if (floor == null) messages else messages.filter { old ->
+                        old.seq < floor || latest.any { it.id == old.id }
+                    }
+                    messages = ChatMessages.merge(kept, latest)
                 }
             }
         }
@@ -2395,6 +3060,12 @@ private fun ChatScreen(
                         message = message,
                         mine = message.authorId == user.id,
                         showAuthor = previous == null || previous.authorId != message.authorId,
+                        onLongPress = {
+                            if (message.authorId == user.id ||
+                                permissions.deleteOthersMessages) {
+                                menuFor = message
+                            }
+                        },
                     )
                 }
             }
@@ -2403,15 +3074,38 @@ private fun ChatScreen(
         error?.takeIf { messages.isNotEmpty() }?.let {
             Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { ErrorNote(it) }
         }
-        Row(
+        if (!permissions.sendMessages && editing == null) {
+            Row(
+                Modifier.fillMaxWidth().background(SurfaceC)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.MicOff, contentDescription = null, tint = Muted,
+                    modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("مجوز ارسال پیام در این جمع را نداری؛ فقط می‌توانی بخوانی.",
+                    color = Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (permissions.sendMessages || editing != null) Row(
             Modifier.fillMaxWidth().background(SurfaceC)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            if (editing != null) {
+                IconButton(
+                    onClick = { editing = null; draft = "" },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "لغو ویرایش", tint = Muted)
+                }
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = { if (it.length <= ChatMessages.MAX_CHARS) draft = it },
-                placeholder = { Text("پیام بنویس", color = Muted) },
+                placeholder = {
+                    Text(if (editing != null) "پیام را ویرایش کن" else "پیام بنویس", color = Muted)
+                },
                 modifier = Modifier.weight(1f),
                 maxLines = 4,
                 shape = RoundedCornerShape(18.dp),
@@ -2429,20 +3123,29 @@ private fun ChatScreen(
                     .background(if (canSend) Saffron else SurfaceHigh)
                     .clickable(enabled = canSend) {
                         val body = draft.trim()
+                        val target = editing
                         sending = true
                         scope.launch {
-                            runCatching { api.sendMessage(channel.id, body) }
+                            runCatching {
+                                if (target != null) api.editMessage(channel.id, target.id, body)
+                                else api.sendMessage(channel.id, body)
+                            }
                                 .onSuccess { sent ->
                                     messages = ChatMessages.merge(messages, listOf(sent))
                                     draft = ""
+                                    editing = null
                                     error = null
-                                    scrollToBottom()
+                                    if (target == null) scrollToBottom()
                                 }
-                                .onFailure { error = it.message ?: "پیام فرستاده نشد." }
+                                .onFailure {
+                                    error = it.message
+                                        ?: if (target != null) "ویرایش ذخیره نشد."
+                                        else "پیام فرستاده نشد."
+                                }
                             sending = false
                         }
                     }
-                    .semantics { contentDescription = "فرستادن پیام" },
+                    .semantics { contentDescription = if (editing != null) "ذخیره ویرایش" else "فرستادن پیام" },
                 contentAlignment = Alignment.Center,
             ) {
                 if (sending) {
@@ -2454,6 +3157,85 @@ private fun ChatScreen(
                 }
             }
         }
+    }
+
+    menuFor?.let { message ->
+        val mine = message.authorId == user.id
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            containerColor = SurfaceC,
+            title = { Text("پیام", color = Bone, style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column {
+                    Text(message.body, color = Muted, style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(14.dp))
+                    if (mine) {
+                        OutlinedButton(
+                            onClick = {
+                                editing = message
+                                draft = message.body
+                                menuFor = null
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = null, tint = Bone,
+                                modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp)); Text("ویرایش پیام", color = Bone)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    OutlinedButton(
+                        onClick = { confirmDelete = message; menuFor = null },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = Danger,
+                            modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp)); Text("حذف پیام", color = Danger)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { menuFor = null },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن", color = Muted) }
+            },
+        )
+    }
+
+    confirmDelete?.let { message ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            containerColor = SurfaceC,
+            title = { Text("حذف پیام", color = Bone, style = MaterialTheme.typography.titleLarge) },
+            text = { Text("این پیام برای همه حذف می‌شود و برگشتی ندارد.",
+                color = Muted, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDelete = null
+                        scope.launch {
+                            runCatching { api.deleteMessage(channel.id, message.id) }
+                                .onSuccess {
+                                    messages = ChatMessages.remove(messages, message.id)
+                                    if (editing?.id == message.id) {
+                                        editing = null; draft = ""
+                                    }
+                                }
+                                .onFailure { error = it.message ?: "پیام حذف نشد." }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Danger, contentColor = Color.White),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("بله، حذف شود") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو", color = Muted) }
+            },
+        )
     }
 }
 
