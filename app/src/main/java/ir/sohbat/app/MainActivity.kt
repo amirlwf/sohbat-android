@@ -1151,16 +1151,6 @@ private fun HomeScreen(
     fun confirm(title: String, body: String, action: () -> Unit) {
         confirmTitle = title; confirmBody = body; confirmAction = action
     }
-    fun manage(action: suspend () -> Unit, done: () -> Unit = {}) {
-        busy = true; error = null
-        scope.launch {
-            runCatching { action() }
-                .onSuccess { done(); refresh() }
-                .onFailure { error = it.message ?: "انجام نشد." }
-            busy = false
-        }
-    }
-
     fun loadChannels(communityId: String) {
         scope.launch {
             val list = runCatching { api.channels(communityId) }.getOrNull() ?: return@launch
@@ -1207,6 +1197,16 @@ private fun HomeScreen(
             refreshing = false
         }
     }
+    fun manage(action: suspend () -> Unit, done: () -> Unit = {}) {
+        busy = true; error = null
+        scope.launch {
+            runCatching { action() }
+                .onSuccess { done(); refresh() }
+                .onFailure { error = it.message ?: "انجام نشد." }
+            busy = false
+        }
+    }
+
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(selected?.id) {
         val id = selected?.id ?: return@LaunchedEffect
